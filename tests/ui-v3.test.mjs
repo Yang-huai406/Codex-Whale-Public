@@ -13,13 +13,13 @@ function audioFixture() {
     createGain() { return { gain: { value: 0, cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }; }
     createBufferSource() { const source = { connect(gain) { this.gain = gain; }, start(at) { this.started = true; this.at = at; }, stop() { this.stopped = true; } }; sources.push(source); return source; }
   }
-  const context = { window: { addEventListener() {} }, AudioContext, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) }), setTimeout: callback => { idle = callback; return 1; }, clearTimeout() {} };
+  const context = { window: { addEventListener() {} }, AudioContext, fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) }), setTimeout: (callback, milliseconds) => { if (milliseconds === 60000) idle = callback; return 1; }, clearTimeout() {} };
   vm.runInNewContext(read('audio-engine.js'), context);
   return { api: context.window.WhaleAudio, sources, contexts: () => contexts, idle: () => idle() };
 }
 test('zero volume never opens audio hardware or fetches, release interrupts a 20-second press without waiting for the clip', async () => {
   const f = audioFixture(); await f.api.play({ url: '/press', volume: 0 }); assert.equal(f.contexts(), 0);
-  await f.api.play({ channel: 'gesture', event: 'press', url: '/press', volume: .5 }); assert.equal(f.sources[0].started, true);
+  await f.api.play({ channel: 'gesture', event: 'press', url: '/press', volume: .5, minPlayMs: 0 }); assert.equal(f.sources[0].started, true);
   await f.api.play({ channel: 'gesture', event: 'release', url: '/release', volume: .5 }); assert.equal(f.sources[0].stopped, true); assert.equal(f.sources[1].started, true);
   f.idle(); assert.equal(f.sources[1].stopped, true);
 });

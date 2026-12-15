@@ -3253,7 +3253,11 @@
       random: '随机语句',
       custom: '自定义内容'
     };
+    function accountMode() { return window.WhaleAccountView?.mode === 'subscription' ? 'subscription' : 'api'; }
+    function subscriptionModule(type) { return window.WhaleAccountView?.bubbleModules?.[type]; }
+    function bubbleConfigUrl(mode) { return mode === 'subscription' ? BUBBLE_URL + '?mode=subscription' : BUBBLE_URL; }
     function bubbleDefaultFirstModules() {
+      if (accountMode() === 'subscription') return window.WhaleAccountView.defaultBubbleModules();
       return [{
         type: "text",
         text: "当前 API 余额",
@@ -3904,6 +3908,7 @@
       }
     }
     function bubbleDefaultQueue() {
+      if (accountMode() === 'subscription') return [{ kind: 'custom', modules: bubbleDefaultFirstModules() }].concat(bubbleParseDefaultItems().slice(1));
       return bubbleParseDefaultItems();
       return [{
         kind: 'custom',
@@ -4120,6 +4125,7 @@
     }
     function bubbleModuleSummary(m) {
       m = m || ({});
+      if (subscriptionModule(m.type)) return subscriptionModule(m.type).label;
       if (m.type === 'balance') return '余额数值';
       if (m.type === 'today') return '今日已观测';
       if (m.type === 'image') return '图片/动图';
@@ -4132,6 +4138,7 @@
       if (m.type === 'text') return '文本: ' + (String(m.text || '').slice(0, 24) || '(空)');
       if (m.type === 'link') return '超链接: ' + (String(m.text || '').slice(0, 24) || '打开链接');
       if (m.type === 'random') return m.name || '随机语句';
+      if (subscriptionModule(m.type)) return subscriptionModule(m.type).label;
       if (m.type === 'balance') return '余额数值';
       if (m.type === 'today') return '今日已观测';
       if (m.type === 'image') return '图片/动图';
@@ -4547,20 +4554,33 @@
     }
     function openBubbleEditor() {
       if (bubbleOpening || bubbleMask.style.display === 'flex') return;
+      closeBubbleEditor();
+      var session = { id: ++bubbleEditorSerial, mode: accountMode(), revision: null, saving: false };
+      bubbleEditorSession = session;
       bubbleOpening = true;
-      loadBubbleCfg().then(function () {
-        bubbleEditorRevision = bubbleRevision;
-        buildBubbleEditor();
-      }).catch(assetFailure).finally(function () { bubbleOpening = false; });
+      Promise.all([loadBubbleCfg(), session.mode === 'subscription' ? window.WhaleAccountView.refresh() : null]).then(function (results) {
+        if (!bubbleEditorCurrent(session)) return;
+        if (results[0].editable === false) throw new Error(results[0].warning || '气泡配置暂不可编辑，原文件已保留');
+        session.revision = results[0].revision;
+        bubbleEditorRevision = session.revision;
+        buildBubbleEditor(session, results[0].config);
+      }).catch(function (error) {
+        if (bubbleEditorCurrent(session)) { assetFailure(error); closeBubbleEditor(session); }
+      }).finally(function () { if (bubbleEditorCurrent(session)) bubbleOpening = false; });
     }
-    function buildBubbleEditor() {
+    function bubbleEditorCurrent(session) {
+      return !!session && session === bubbleEditorSession && session.mode === accountMode();
+    }
+    function buildBubbleEditor(session, config) {
       try {
+        if (!bubbleEditorCurrent(session)) return;
+        bubbleTitle.textContent = accountMode() === 'subscription' ? '订阅首屏与共享泡泡' : 'API 首屏与共享泡泡';
         closeRolePanel();
         closeAudioGroupPanel();
-        bubbleLib = bubbleCfg && bubbleCfg.lib && Array.isArray(bubbleCfg.lib) ? JSON.parse(JSON.stringify(bubbleCfg.lib)) : [];
+        bubbleLib = config && Array.isArray(config.lib) ? JSON.parse(JSON.stringify(config.lib)) : [];
         var list = [];
-        if (bubbleCfg && Array.isArray(bubbleCfg.items) && bubbleCfg.items.length) {
-          list = bubbleCfg.items.slice();
+        if (config && Array.isArray(config.items) && config.items.length) {
+          list = config.items.slice();
         } else {
           list = bubbleDefaultQueue();
         }
@@ -4603,31 +4623,50 @@
         bubbleMask.style.display = 'flex';
       } catch (err) {}
     }
-    function closeBubbleEditor() {
+    function closeBubbleEditor(expectedSession) {
+      if (expectedSession && expectedSession !== bubbleEditorSession) return;
+      var previous = bubbleEditorSession;
+      bubbleEditorSession = null;
+      bubbleOpening = false;
+      ++bubbleEditorSerial;
+      if (previous && confirmOwner === previous) hideConfirm();
+      if (previous) {
+        closeBubbleItem(); qeditClose();
+        if (moduleMask) closeModuleEditor(false);
+        if (moduleNamePromptMask) closeModuleNamePrompt();
+        if (dshwvTplHelpEl) dshwvTplHelpEl.style.display = 'none';
+      }
       bubbleMask.style.display = 'none';
       bubbleEditorSnap = null;
     }
     function bubbleEditorReset() {
-      showConfirm('恢复为默认序列(首次=余额内容,再次=随机语句)?', function () {
+      showConfirm('恢复当前模式首屏及两种模式共享的后续内容？另一模式的首屏保持原样。', function () {
         bubbleEditItems = bubbleDefaultQueue();
         renderBubbleEditor();
       });
     }
     function bubbleEditorSave() {
       try {
+        var session = bubbleEditorSession;
+        if (!bubbleEditorCurrent(session) || session.saving || session.revision === null) return;
+        var items = [];
+        for (var i = 0; i < bubbleEditItems.length; i++) items.push(bubbleStepToSaved(bubbleEditItems[i]));
+        // Freeze the whole draft before showing a confirmation. A later mode
+        // switch or library load must never change the payload being approved.
+        var config = JSON.parse(JSON.stringify({ expectedRevision: session.revision, v: 1, items: items, lib: bubbleLib }));
+        var draftKey = JSON.stringify([bubbleEditItems, bubbleLib]);
         var doSave = function () {
-          var items = [];
-          for (var i = 0; i < bubbleEditItems.length; i++) items.push(bubbleStepToSaved(bubbleEditItems[i]));
-          saveBubbleCfg({
-            expectedRevision: bubbleEditorRevision,
-            v: 1,
-            items: items,
-            lib: bubbleLib
-          }, function (ok) {
-            if (ok !== false) closeBubbleEditor();
+          if (!bubbleEditorCurrent(session) || session.saving) return;
+          saveBubbleCfg(config, session, function (ok) {
+            if (ok === false || !bubbleEditorCurrent(session)) return;
+            if (JSON.stringify([bubbleEditItems, bubbleLib]) === draftKey) closeBubbleEditor(session);
+            else {
+              bubbleEditorSnap = JSON.stringify([config.items, config.lib]);
+              assetNotice('已保存确认时的内容，后续修改尚未保存。');
+            }
           });
         };
-        if (bubbleEditorDirty()) showConfirm('保存当前点击序列?(未逐泡编辑过的行将按默认内容保存,保存后即生效)', doSave); else doSave();
+        if (bubbleEditorDirty()) showConfirm('保存当前模式首屏、共享后续内容和模块库？后续内容与模块库同时用于 API 和订阅模式。', doSave); else doSave();
       } catch (err) {}
     }
     function bubbleStepToSaved(step) {
@@ -5127,8 +5166,8 @@
         inp.type = 'text';
         inp.className = 'dshwv-qedit-content';
         inp.value = m.tpl || '';
-        inp.placeholder = m.type === 'balance' ? '例: {balance_api}' : m.type === 'today' ? '例: 今日已观测 {expense_api}' : '例: 当前 {status}';
-        inp.title = '可用占位符(英文): ' + (m.type === 'balance' ? '{balance_api}' : '{expense_api}');
+        inp.placeholder = subscriptionModule(m.type) ? '例: ' + subscriptionModule(m.type).tpl : m.type === 'balance' ? '例: {balance_api}' : m.type === 'today' ? '例: 今日已观测 {expense_api}' : '例: 当前 {status}';
+        inp.title = '可用占位符(英文): ' + (subscriptionModule(m.type) ? '{' + subscriptionModule(m.type).token + '}' : m.type === 'balance' ? '{balance_api}' : '{expense_api}');
         inp.addEventListener('input', function () {
           m.tpl = inp.value;
           changed();
@@ -5392,6 +5431,13 @@
           bubblePickImageToAdd();
         }
       }];
+      if (accountMode() === 'subscription') {
+        defs = defs.filter(function (d) { return d.key !== 'balance' && d.key !== 'today'; });
+        Object.keys(window.WhaleAccountView.bubbleModules).forEach(function (type) {
+          defs.splice(defs.length - 1, 0, { key: type, label: subscriptionModule(type).label,
+            cb: function () { bubbleModuleAdd(bubblePaletteModule(type)); } });
+        });
+      }
       for (var i = 0; i < defs.length; i++) {
         (function (d) {
           var chip = document.createElement('div');
@@ -5546,7 +5592,7 @@
           openQuickTextEditor(m);
           return;
         }
-        if (m && (m.type === 'balance' || m.type === 'today')) {
+        if (m && (m.type === 'balance' || m.type === 'today' || subscriptionModule(m.type))) {
           openQuickModuleEditor(m);
           return;
         }
@@ -5673,6 +5719,7 @@
       } catch (err) {}
     }
     function bubblePaletteModule(key) {
+      if (subscriptionModule(key)) return { type: key, size: 6, tpl: subscriptionModule(key).tpl };
       if (key === 'text') return {
         type: 'text',
         text: '新内容',
@@ -5927,7 +5974,7 @@
     bubbleCard.appendChild(bubbleTitle);
     var bubbleSecFirst = document.createElement('div');
     bubbleSecFirst.className = 'dshwv-bubsec dshwv-bubsec-first';
-    bubbleSecFirst.textContent = '首次点击弹出内容';
+    bubbleSecFirst.textContent = '当前模式 · 首次点击内容';
     bubbleCard.appendChild(bubbleSecFirst);
     var bubbleFirstRow = document.createElement('div');
     bubbleFirstRow.className = 'dshwv-bubrow';
@@ -5942,7 +5989,7 @@
     bubbleCard.appendChild(bubbleFirstRow);
     var bubbleSecMore = document.createElement('div');
     bubbleSecMore.className = 'dshwv-bubsec';
-    bubbleSecMore.textContent = '再次点击弹出内容';
+    bubbleSecMore.textContent = '共享后续内容 · API 与订阅修改一次均生效';
     bubbleCard.appendChild(bubbleSecMore);
     bubbleMoreListEl = document.createElement('div');
     bubbleMoreListEl.addEventListener('dragover', function (e) {
@@ -6073,6 +6120,7 @@
     document.body.appendChild(bubbleItemMask);
     var moduleMask = null;
     var moduleEditRef = null;
+    var moduleEditGeneration = 0;
     var moduleOnSave = null;
     var moduleEditNew = false;
     var moduleTitleEl = null;
@@ -6469,6 +6517,7 @@
       return row;
     }
     function moduleTypeName(t, m) {
+      if (subscriptionModule(t)) return subscriptionModule(t).label;
       if (t === 'balance') return '余额数值';
       if (t === 'today') return '今日已观测';
       if (t === 'image') return '图片/动图';
@@ -6477,6 +6526,7 @@
     }
     function renderModuleEditor() {
       var m = moduleEditRef;
+      var generation = ++moduleEditGeneration, editorSession = bubbleEditorSession;
       if (moduleEditNew && m.type === 'text' && m.bold === undefined) m.bold = true;
       moduleColorEl = null;
       moduleSizeEl = null;
@@ -6502,6 +6552,7 @@
         inp.style.background = '#fff';
         inp.value = m.tpl || '';
         function hintOf() {
+          if (subscriptionModule(m.type)) return '例: ' + subscriptionModule(m.type).tpl;
           if (m.type === 'balance') return '例: {balance_api}';
           if (m.type === 'today') return '例: 今日已观测 {expense_api}';
           return '例: 当前 {status}';
@@ -6816,6 +6867,7 @@
         moduleImgPreviewEl.alt = '';
         moduleBodyEl.appendChild(moduleImgPreviewEl);
         function fillImgSel() {
+          if (generation !== moduleEditGeneration || moduleEditRef !== m || editorSession && !bubbleEditorCurrent(editorSession)) return;
           moduleImgSelect.innerHTML = '';
           var opt0 = document.createElement('option');
           opt0.value = '';
@@ -7035,7 +7087,11 @@
       try {
         whaleZClean();
         moduleEditRef = m;
-        moduleOnSave = onSave || null;
+        var editorSession = bubbleEditorSession;
+        moduleOnSave = onSave ? function (saved) {
+          if (editorSession && !bubbleEditorCurrent(editorSession)) return;
+          onSave(saved);
+        } : null;
         moduleEditNew = !!isNew;
         renderModuleEditor();
         moduleMask.style.display = 'flex';
@@ -7053,6 +7109,7 @@
           if (moduleOnSave) moduleOnSave(moduleEditRef);
         }
         moduleMask.style.display = 'none';
+        ++moduleEditGeneration;
         moduleEditRef = null;
         moduleOnSave = null;
         moduleEditNew = false;
@@ -7707,10 +7764,6 @@
     bubbleBox.addEventListener('click', function (e) {
       e.stopPropagation();
       if (!bubbleShown) return;
-      if (costBubbleActive) {
-        hideCostBubble();
-        return;
-      }
       bubbleNext();
     });
     var body = document.createElement('div');
@@ -8006,10 +8059,16 @@
     var bubbleSeqIdx = 0;
     var bubbleRoundOn = false;
     var bubbleCfg = null;
+    var bubbleCfgMode = null;
+    var bubbleClickRevision = 0;
+    var bubbleEditorSession = null;
+    var bubbleEditorSerial = 0;
+    var bubbleModeRevision = 0;
     var bubbleRevision = null;
     var bubbleEditorRevision = null;
     var bubbleOpening = false;
     var bubbleCfgReadSeq = 0;
+    var bubbleCfgLoad = null;
     var bubbleLib = [];
     function bubbleCloneModule(m) {
       var copy = JSON.parse(JSON.stringify(m || ({})));
@@ -8084,28 +8143,48 @@
       } catch (err) {}
     }
     function loadBubbleCfg() {
+        var mode = accountMode(), modeRevision = bubbleModeRevision;
+        if (bubbleCfgLoad && bubbleCfgLoad.mode === mode && bubbleCfgLoad.modeRevision === modeRevision) return bubbleCfgLoad.promise;
         var readSeq = ++bubbleCfgReadSeq;
-        return fetch(BUBBLE_URL, {
-          cache: 'no-store'
+        var controller = new AbortController();
+        var job = { mode: mode, modeRevision: modeRevision, controller: controller, promise: null, timedOut: false };
+        var timer = setTimeout(function () { job.timedOut = true; controller.abort(); }, 10000);
+        job.promise = fetch(bubbleConfigUrl(mode), {
+          cache: 'no-store', signal: controller.signal
         }).then(function (r) {
           return r.json();
         }).then(function (d) {
-          requireSaved(d);
+          if (!d || d.ok !== true) throw new Error(d && d.error || '保存未完成，请重试');
           if (d.config !== null && (!d.config || typeof d.config !== 'object')) throw new Error('气泡配置读取失败，请重试');
-          if (readSeq !== bubbleCfgReadSeq) return d;
+          if (readSeq !== bubbleCfgReadSeq || mode !== accountMode() || modeRevision !== bubbleModeRevision) return d;
+          requireSaved(d);
           if (d && d.ok) {
+            bubbleCfgMode = mode;
             bubbleRevision = d.revision;
             bubbleCfg = d.config;
-            bubbleLib = d.config && Array.isArray(d.config.lib) ? JSON.parse(JSON.stringify(d.config.lib)) : [];
+            // Runtime refreshes cannot replace the module library of an open
+            // draft; the editor receives its own captured load result.
+            if (!bubbleEditorSession) bubbleLib = d.config && Array.isArray(d.config.lib) ? JSON.parse(JSON.stringify(d.config.lib)) : [];
             if (d.config === null) bubbleSeq = bubbleDefaultQueue();
             applyBubbleCfgSeq();
           }
           return d;
+        }).catch(function (error) {
+          if (job.timedOut) throw new Error('气泡配置读取超时，请重试');
+          throw error;
+        }).finally(function () {
+          clearTimeout(timer);
+          if (bubbleCfgLoad === job) bubbleCfgLoad = null;
         });
+        bubbleCfgLoad = job;
+        return job.promise;
     }
-    function saveBubbleCfg(cfg, okFn) {
+    function saveBubbleCfg(cfg, session, okFn) {
       try {
-        fetch(BUBBLE_URL, {
+        if (!bubbleEditorCurrent(session) || session.saving) return;
+        var mode = session.mode, modeRevision = bubbleModeRevision;
+        session.saving = true;
+        fetch(bubbleConfigUrl(mode), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json'
@@ -8114,21 +8193,29 @@
         }).then(function (r) {
           return r.json();
         }).then(function (d) {
+          if (!bubbleEditorCurrent(session) || modeRevision !== bubbleModeRevision) return;
           requireSaved(d);
           if (d && d.ok && d.config) {
             ++bubbleCfgReadSeq;
+            // A read already in flight may describe the pre-save revision.
+            // Future opens must not reuse it, even while its callers settle.
+            bubbleCfgLoad = null;
             bubbleRevision = d.revision;
             bubbleEditorRevision = d.revision;
+            session.revision = d.revision;
             bubbleCfg = d.config;
+            bubbleCfgMode = mode;
             applyBubbleCfgSeq();
             if (okFn) okFn();
           } else if (okFn) okFn(false);
         }).catch(function (error) {
+          if (!bubbleEditorCurrent(session) || modeRevision !== bubbleModeRevision) return;
           assetFailure(error);
           if (okFn) okFn(false);
-        });
+        }).finally(function () { session.saving = false; });
       } catch (err) {
-        if (okFn) okFn(false);
+        if (session) session.saving = false;
+        if (bubbleEditorCurrent(session) && okFn) okFn(false);
       }
     }
     function bubbleRowKeyOf(m) {
@@ -8201,15 +8288,17 @@
       bubbleBox.classList.remove('dshwv-pop-open');
     }
     
-    function sceneOpen(kind, renderFn, ttlMs, systemItem) {
+    function sceneOpen(kind, renderFn, ttlMs, systemItem, options) {
+      options = options || {};
       if (bubbleScene && bubbleScene.pending && bubbleScene.systemItem && typeof bubbleScene.systemItem.onDiscard === 'function') bubbleScene.systemItem.onDiscard();
       // The queue owns the same generation as its scene. A pending render is
       // never a rollback target: only the last committed frame can be restored.
       var previousScene = bubbleScene && bubbleScene.pending ? bubbleScene.previousScene : bubbleScene;
       bubbleClearAll();
       var entry = bubbleSceneEpoch;
-      var scene = { kind: kind, ttlMs: ttlMs || 0, deadline: 0,
-        systemItem: systemItem || null, pending: true, previousScene: previousScene };
+      var inheritedDeadline = typeof options.deadline === 'number' && Number.isFinite(options.deadline) ? options.deadline : null;
+      var scene = { kind: kind, ttlMs: ttlMs || 0, deadline: inheritedDeadline || 0,
+        systemItem: systemItem || null, pending: true, previousScene: previousScene, followUp: options.followUp === true };
       bubbleScene = scene;
       whaleSysItem = scene.systemItem;
       bubbleShown = true;
@@ -8222,13 +8311,14 @@
           if (systemItem && typeof systemItem.onDiscard === 'function') systemItem.onDiscard();
           // Advancing a system queue consumes its former item. Do not restore
           // a dismissed permanent alert (or its already expired deadline).
-          var restore = systemItem && previousScene && previousScene.systemItem ? null : previousScene;
+          var restore = options.noRestore || systemItem && previousScene && previousScene.systemItem ? null : previousScene;
           bubbleScene = restore;
           bubbleShown = !!restore;
           whaleSysItem = restore && restore.systemItem || null;
           costBubbleActive = !!restore && restore.kind === 'cost';
           bubbleRandomActive = !!restore && restore.kind === 'random';
           if (!restore) bubbleCloseVisual();
+          if (!restore && scene.followUp) { bubbleRoundOn = false; bubbleSeqIdx = 0; }
         } else {
           scene.pending = false;
           scene.previousScene = null;
@@ -8237,14 +8327,22 @@
             bubbleScene = null; bubbleShown = false; whaleSysItem = null; costBubbleActive = false;
             bubbleCloseVisual(); whaleSysTick(); return;
           }
+          if (systemItem && typeof systemItem.canShow === 'function' && !systemItem.canShow()) {
+            // Editing can start while fonts/layout are still preparing. Defer
+            // this item without marking it shown or discarding its ownership.
+            bubbleScene = null; bubbleShown = false; whaleSysItem = null; costBubbleActive = false;
+            bubbleCloseVisual(); whaleSysPush(systemItem); return;
+          }
           if (systemItem && typeof systemItem.onShown === 'function') systemItem.onShown();
           try { WhaleMoney.refreshBindings(menuBox); } catch (error) {}
-          if (ttlMs > 0) scene.deadline = Date.now() + ttlMs;
+          if (inheritedDeadline !== null) scene.deadline = inheritedDeadline;
+          else if (ttlMs > 0) scene.deadline = Date.now() + ttlMs;
         }
         armBubbleDeadline();
         whaleSysTick();
       }
-      // Build once at entry. Data callbacks cannot repaint either live buffer.
+      // Build once at entry. Data changes create a new scene; they never edit a
+      // live buffer. Subscription refreshes retain the original absolute TTL.
       var opening;
       try { opening = bubbleFrames.open(function (parts) {
         bubbleBuilding = true;
@@ -8260,6 +8358,7 @@
         WhaleRendering.presentFor(650);
       }); } catch (error) { settled(false); return; }
       Promise.resolve(opening).then(settled, function () { settled(false); });
+      if (scene.deadline) armBubbleDeadline();
     }
     function armBubbleDeadline() {
       if (bubbleTtlTimer) clearTimeout(bubbleTtlTimer);
@@ -8287,7 +8386,8 @@
         hideUsageAlertBubble();
         return;
       }
-      hideBubble();
+      // Timeout closes a user sequence; queued parallel notices remain owned.
+      hideBubble(true);
     }
     function bubbleResetTtl() {
       try {
@@ -8300,6 +8400,7 @@
       armBubbleDeadline();
     }
     function bubbleRenderDefault() {
+      if (accountMode() === 'subscription') { bubbleRenderModules(bubbleDefaultFirstModules()); return; }
       restoreBubbleLines();
     }
     function bubbleRenderRandom(lines) {
@@ -8337,9 +8438,12 @@
       amountEl.title = notice.note;
       amountEl.style.color = '#e0433f';
       hintEl.style.display = '';
-      hintEl.textContent = (notice.amount > 0 && notice.amount < 0.01 ? '小额用量已累计 · ' : '') +
-        (notice.noticeType === 'account' ? '自上次提示以来' + (notice.concurrent ? ' · 含并行任务' : ' · 账户合计') :
-          notice.amount === null ? '本轮费用未单独确认' : notice.costState === 'estimated' ? '配置价格估算' : '账单确认');
+      WhaleMoney.bind(hintEl, function () {
+        var description = notice.aggregateState === 'partial' ? '部分子任务用量待同步' :
+          notice.amount === null ? '本轮费用未单独确认' : notice.costState === 'estimated' ? '配置价格估算' : '账单确认';
+        if (notice.accountIntervalAmount != null) description += '\n期间账户新增消耗 ' + fmt(notice.accountIntervalAmount, notice.accountIntervalCurrency || notice.currency);
+        return (notice.amount > 0 && notice.amount < 0.01 ? '小额用量已累计 · ' : '') + description;
+      });
       hintEl.title = notice.note;
       hintEl.style.color = '';
       hintEl.style.width = '100%';
@@ -8367,27 +8471,28 @@
     function bubbleShowSeqNext() {
       var step = bubbleSeq[bubbleSeqIdx];
       if (!step) {
-        hideBubble();
+        hideBubble(true);
         return;
       }
       bubbleSeqIdx++;
       var item = bubbleIsChoice(step) ? bubblePickChoiceStep(step) : step;
       if (!item) {
-        hideBubble();
+        hideBubble(true);
         return;
       }
+      var options = { followUp: bubbleRoundOn && bubbleSeqIdx > 1, noRestore: bubbleRoundOn && bubbleSeqIdx > 1 };
       if (item.kind === 'random') {
         var lines = pickRandomLines();
         bubbleRandomLines = lines;
         sceneOpen('random', function () {
           bubbleRenderRandom(lines);
-        }, BUBBLE_MS);
+        }, BUBBLE_MS, null, options);
       } else if (item.kind === 'custom') {
         sceneOpen('custom', function () {
           bubbleRenderModules(item.modules || []);
-        }, BUBBLE_MS);
+        }, BUBBLE_MS, null, options);
       } else {
-        sceneOpen('normal', bubbleRenderDefault, BUBBLE_MS);
+        sceneOpen('normal', bubbleRenderDefault, BUBBLE_MS, null, options);
       }
     }
     function bubbleModuleFontU(level) {
@@ -8406,6 +8511,7 @@
       var values = snapshot || state;
       var v = '';
       var map = {};
+      if (subscriptionModule(m.type)) return window.WhaleAccountView.bubbleValues(snapshot || window.WhaleAccountView.snapshot);
       if (m.type === 'balance') {
         v = balanceText(values);
         map['balance_ds'] = v;
@@ -8426,7 +8532,10 @@
           d: d
         });
       }
-      if (m.type === 'balance') add('balance_ds', '余额数值'); else if (m.type === 'today') add('expense_ds', '今日已观测金额');
+      if (subscriptionModule(m.type)) {
+        Object.entries(window.WhaleAccountView.bubbleModules).forEach(function (entry) { add(entry[1].token, entry[1].label); });
+        add('quota_5h_used', '5 小时已用比例'); add('quota_week_used', '每周已用比例');
+      } else if (m.type === 'balance') add('balance_ds', '余额数值'); else if (m.type === 'today') add('expense_ds', '今日已观测金额');
       return arr;
     }
     var dshwvTplHelpEl = null;
@@ -8511,8 +8620,13 @@
       return pick;
     }
     
-    function bubbleRowContentOf(mod) {
+    function bubbleRowContentOf(mod, subscriptionSnapshot) {
       mod = mod || ({});
+      if (subscriptionModule(mod.type)) {
+        var data = subscriptionSnapshot || window.WhaleAccountView.snapshot;
+        var value = window.WhaleAccountView.bubbleValues(data)[subscriptionModule(mod.type).token];
+        return { txt: bubbleContentText(mod, value, data), line: null };
+      }
       if (mod.type === 'balance' || mod.type === 'today') {
         var captured = { balance: state.balance, balanceStatus: state.balanceStatus, todayUsage: state.todayUsage, currency: state.currency || 'USD' };
         var moneyText = function () {
@@ -8755,7 +8869,17 @@
     
     function bubbleRenderModules(mods) {
       if (!bubbleBuilding) return; // Including switching: only the entry builder may write.
-      var snapshot = bubbleSnapshot(mods, true);
+      var data = accountMode() === 'subscription' ? window.WhaleAccountView.snapshot : null;
+      var snapshot = bubbleSnapshot(mods, true, data);
+      var key = data && snapshot.modules.some(function (mod) { return !!subscriptionModule(mod.type); }) ? JSON.stringify(window.WhaleAccountView.bubbleValues(data)) : undefined;
+      bubbleRenderModuleSnapshot(snapshot, key);
+    }
+    function bubbleRenderModuleSnapshot(snapshot, subscriptionKey) {
+      if (!bubbleBuilding) return;
+      if (bubbleScene && !bubbleScene.systemItem && subscriptionKey !== undefined) {
+        bubbleScene.subscriptionFrame = snapshot;
+        bubbleScene.subscriptionKey = subscriptionKey;
+      }
       gifEl.style.display = 'none';
       labelEl.style.display = 'none';
       amountEl.style.display = 'none';
@@ -8763,17 +8887,36 @@
       bubbleRowsTo(bubbleTarget, snapshot.modules, snapshot.rows);
     }
     var bubblePreviousPicks = new WeakMap();
-    function bubbleSnapshot(mods, remember) {
+    function bubbleSnapshot(mods, remember, subscriptionSnapshot) {
       var rows = new Map();
       var copies = (Array.isArray(mods) ? mods : []).map(function (original) {
         var copy = bubbleCloneModule(original);
         if (copy.type === 'random') copy._lastPick = remember && original && typeof original === 'object' ? bubblePreviousPicks.get(original) : undefined;
-        var content = bubbleRowContentOf(copy);
+        var content = bubbleRowContentOf(copy, subscriptionSnapshot);
         if (remember && copy.type === 'random' && original && typeof original === 'object') bubblePreviousPicks.set(original, copy._lastPick);
         rows.set(copy, Object.freeze(content));
         return copy;
       });
       return { modules: copies, rows: rows };
+    }
+    function updateSubscriptionBubble(data) {
+      if (accountMode() !== 'subscription' || !data || data.status === 'loading' || data.status === 'idle') return;
+      var previous = bubbleScene;
+      if (!bubbleShown || !previous?.subscriptionFrame || previous.systemItem) return;
+      var values = window.WhaleAccountView.bubbleValues(data), key = JSON.stringify(values);
+      if (key === previous.subscriptionKey) return;
+      if (previous.deadline && previous.deadline <= Date.now()) { bubbleAutoClose(); return; }
+      var frame = previous.subscriptionFrame, rows = new Map(frame.rows);
+      for (var mod of frame.modules) {
+        var definition = subscriptionModule(mod.type);
+        if (definition) rows.set(mod, Object.freeze({ txt: bubbleContentText(mod, values[definition.token], data), line: null }));
+      }
+      // Do not keep stale percentages on screen while an unknown/error frame
+      // waits for an image. A failed redraw must not restore old quota values.
+      if (data.status === 'error' || data.status === 'unavailable') bubbleCloseVisual();
+      sceneOpen(previous.kind, function () {
+        bubbleRenderModuleSnapshot({ modules: frame.modules, rows: rows }, key);
+      }, previous.ttlMs, null, { deadline: previous.deadline || (previous.ttlMs ? null : 0), noRestore: true, followUp: previous.followUp });
     }
     function bubblePreviewInto(container, mods, widthPx) {
       try {
@@ -8825,10 +8968,19 @@
         bubbleRowsTo(tb, mods || []);
       } catch (err) {}
     }
-    function whaleClick() {
+    function whaleClick(subscriptionReady) {
       try {
         if (!bubbleOn) return;
-        if (window.WhaleAccountView?.mode === 'subscription') { window.WhaleAccountView.toggleBubble(root); return; }
+        var mode = accountMode();
+        if (bubbleCfgMode !== mode || (mode === 'subscription' && !bubbleShown && subscriptionReady !== true)) {
+          var own = ++bubbleClickRevision;
+          Promise.all([loadBubbleCfg(), mode === 'subscription' ? window.WhaleAccountView.refresh() : null]).then(function () {
+            if (own === bubbleClickRevision && accountMode() === mode) whaleClick(true);
+          }).catch(function (error) {
+            if (own === bubbleClickRevision && accountMode() === mode && error?.name !== 'AbortError') assetFailure(error);
+          });
+          return;
+        }
         if (bubbleScene && (bubbleScene.kind === 'cost' || bubbleScene.kind === 'alert')) return;
         if (!bubbleShown) {
           bubbleRoundOn = true;
@@ -8848,34 +9000,55 @@
     function bubbleNext() {
       try {
         if (!bubbleShown) return;
+        if (bubbleScene && bubbleScene.pending) return;
         if (bubbleScene && bubbleScene.kind === 'cost') {
-          hideCostBubble();
+          bubbleNoticeFollowUp();
           return;
         }
         if (bubbleScene && bubbleScene.kind === 'alert') {
-          hideUsageAlertBubble();
+          if (bubbleScene.systemItem?.kind === 'subscription-turn') bubbleNoticeFollowUp();
+          else hideUsageAlertBubble();
           return;
         }
         if (bubbleRoundOn && bubbleSeqIdx < bubbleSeq.length) {
           bubbleShowSeqNext();
           return;
         }
-        hideBubble();
+        hideBubble(true);
       } catch (err) {}
     }
+    function bubbleNoticeFollowUp() {
+      var previous = bubbleScene;
+      if (!previous || previous.pending || !bubbleShown || !bubbleOn) return;
+      var mode = accountMode(), modeRevision = bubbleModeRevision, own = ++bubbleClickRevision;
+      // Fetch the common tail, but retain the notice and its original timeout
+      // while reading. A close, mode switch or newer notice invalidates this click.
+      loadBubbleCfg().then(function () {
+        if (own !== bubbleClickRevision || mode !== accountMode() || modeRevision !== bubbleModeRevision ||
+            bubbleScene !== previous || previous.pending || !bubbleShown || !bubbleOn || bubbleEditorSession) return;
+        var item = previous.systemItem;
+        previous.systemItem = null; whaleSysItem = null;
+        if (item && typeof item.onDiscard === 'function') item.onDiscard();
+        bubbleRoundOn = true; bubbleSeqIdx = 1;
+        bubbleShowSeqNext();
+      }).catch(function (error) {
+        if (own === bubbleClickRevision && modeRevision === bubbleModeRevision && bubbleScene === previous && error?.name !== 'AbortError') assetFailure(error);
+      });
+    }
     function showBubble() {
-      if (window.WhaleAccountView?.mode === 'subscription') return;
+      if (accountMode() === 'subscription' || bubbleCfgMode !== accountMode()) { whaleClick(); return; }
       if (!bubbleOn) return;
       if (costBubbleActive) return;
       bubbleRoundOn = true;
       bubbleSeqIdx = 0;
       bubbleShowSeqNext();
     }
-    function hideBubble() {
-      for (var pendingItem of [whaleSysItem].concat(whaleSysQueue || [])) { if (pendingItem && typeof pendingItem.onDiscard === 'function') pendingItem.onDiscard(); }
+    function hideBubble(keepQueue) {
+      ++bubbleClickRevision;
+      for (var pendingItem of [whaleSysItem].concat(keepQueue === true ? [] : whaleSysQueue || [])) { if (pendingItem && typeof pendingItem.onDiscard === 'function') pendingItem.onDiscard(); }
       bubbleClearAll();
       costBubbleActive = false;
-      whaleSysQueue = [];
+      if (keepQueue !== true) whaleSysQueue = [];
       whaleSysItem = null;
       if (whaleSysTimer) clearTimeout(whaleSysTimer);
       whaleSysTimer = null;
@@ -8887,6 +9060,7 @@
       bubbleRandomLines = null;
 
       bubbleCloseVisual();
+      if (keepQueue === true) whaleSysTick();
     }
     function showCostBubble(amount, notice) {
       notice = notice || WhaleTurnNotice.snapshot({ amount: amount }, state.currency);
@@ -8914,6 +9088,30 @@
     var whaleSysQueue = [];
     var whaleSysItem = null;
     var whaleSysTimer = null;
+    var subscriptionTurnIds = new Set();
+    var subscriptionTurnObjects = new WeakSet();
+    function showSubscriptionTurnNotice(notice) {
+      if (accountMode() !== 'subscription' || !bubbleOn || !turnCostOn || !notice || typeof notice !== 'object' || Array.isArray(notice) || notice.notify === false) return false;
+      var id = typeof notice.id === 'string' ? notice.id : '';
+      if (id ? subscriptionTurnIds.has(id) : subscriptionTurnObjects.has(notice)) return false;
+      var mods = window.WhaleAccountView.turnNoticeModules(notice);
+      if (!mods.length) return false;
+      var ownModeRevision = bubbleModeRevision;
+      var accepted = whaleSysPush({ kind: 'subscription-turn', mods: mods, rank: 3,
+        isValid: function () { return ownModeRevision === bubbleModeRevision && accountMode() === 'subscription' && bubbleOn && turnCostOn; },
+        canShow: function () {
+          if (document.hidden || bubbleEditorSession || document.querySelector('dialog[open]')) return false;
+          return !Array.from(document.querySelectorAll('[class*="mask"]')).some(function (element) {
+            return element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+          });
+        }
+      });
+      if (accepted) {
+        if (id) { subscriptionTurnIds.add(id); while (subscriptionTurnIds.size > 128) subscriptionTurnIds.delete(subscriptionTurnIds.values().next().value); }
+        else subscriptionTurnObjects.add(notice);
+      }
+      return accepted;
+    }
     function whaleSysPush(item) {
       try {
         if (!bubbleOn || !bubbleBox || !textBox) return false;
@@ -8953,12 +9151,22 @@
         // the queue after a failed, replaced or closed asynchronous render.
         whaleSysItem = bubbleScene && bubbleScene.systemItem || null;
         if (bubbleScene && (bubbleScene.pending || bubbleShown &&
-            (bubbleScene.kind === 'cost' || bubbleScene.kind === 'alert'))) return;
-        while (whaleSysQueue.length) {
-          var item = whaleSysQueue.shift();
-          if (item && whaleSysOpenItem(item)) return;
-        }
+            (bubbleScene.kind === 'cost' || bubbleScene.kind === 'alert' || bubbleScene.followUp))) return;
+        whaleSysOpenNext();
       } catch (err) {}
+    }
+    function whaleSysOpenNext() {
+      for (var i = 0; i < whaleSysQueue.length;) {
+        var item = whaleSysQueue[i];
+        var valid = item && (typeof item.isValid !== 'function' || item.isValid());
+        if (valid && typeof item.canShow === 'function' && !item.canShow()) { i++; continue; }
+        whaleSysQueue.splice(i, 1);
+        if (item && whaleSysOpenItem(item)) return true;
+      }
+      // Deferred subscription notices stay queued while an editor is open.
+      // They cannot be shifted away or prevent another eligible item opening.
+      if (whaleSysQueue.length && !whaleSysTimer) whaleSysTimer = setTimeout(whaleSysTick, 200);
+      return false;
     }
     function whaleSysOpenItem(item) {
       if (typeof item.isValid === 'function' && !item.isValid()) {
@@ -8972,7 +9180,7 @@
       } else {
         sceneOpen('alert', function () {
           bubbleRenderModules(item.mods || []);
-        }, item.ttlMs != null ? item.ttlMs : USAGE_ALERT_TTL, item);
+        }, item.kind === 'subscription-turn' ? (turnCostCloseMs > 0 ? turnCostCloseMs : 0) : item.ttlMs != null ? item.ttlMs : USAGE_ALERT_TTL, item);
       }
       return true;
     }
@@ -8989,11 +9197,7 @@
     function whaleSysSwapNext() {
       try {
         if (!whaleSysQueue.length || !bubbleOn || !bubbleShown) return false;
-        while (whaleSysQueue.length) {
-          var item = whaleSysQueue.shift();
-          if (item && whaleSysOpenItem(item)) return true;
-        }
-        return false;
+        return whaleSysOpenNext();
       } catch (err) {
         return false;
       }
@@ -9848,8 +10052,14 @@
       } catch (err) { assetFailure(err); }
     }
     var confirmCb = null;
+    var confirmOwner = null;
     function showConfirm(text, cb, okLabel) {
-      confirmCb = cb || null;
+      var owner = bubbleEditorSession && (bubbleMask?.style.display === 'flex' || bubbleItemMask?.style.display === 'flex') ? bubbleEditorSession : null;
+      confirmOwner = owner;
+      confirmCb = cb ? function () {
+        if (owner && !bubbleEditorCurrent(owner)) return;
+        cb();
+      } : null;
       confirmText.textContent = text;
       try {
         if (!okLabel) okLabel = String(text || '').indexOf('删除') !== -1 ? '删除' : '确定';
@@ -9860,6 +10070,7 @@
     function hideConfirm() {
       confirmMask.style.display = 'none';
       confirmCb = null;
+      confirmOwner = null;
     }
     function deleteRole(id) {
       var r = null;
@@ -11375,9 +11586,20 @@
     window.addEventListener('blur', function () { endDrag(null, false); });
     window.addEventListener('whale-mode-changing', function () { endDrag(null,false,true); closeMenu(); resetMenuButtonHover(); hideBubble(); window.getSelection()?.removeAllRanges(); setWidgetCursor(''); });
     window.addEventListener('whale-desktop-mode', function () { endDrag(null,false,true); closeMenu(); resetMenuButtonHover(); hideBubble(); applyAnchorPos(); settle(); window.getSelection()?.removeAllRanges(); setWidgetCursor(''); });
+    window.addEventListener('whale-subscription-bubble', function () { if (accountMode() === 'subscription') whaleClick(); });
+    window.addEventListener('whale-subscription-bubble-close', function () { if (accountMode() === 'subscription') hideBubble(); });
+    window.addEventListener('whale-subscription-turn-notice', function (event) { showSubscriptionTurnNotice(event.detail); });
+    window.WhaleSubscriptionView?.onChange(updateSubscriptionBubble);
     window.addEventListener('whale-account-view', function () {
       // A display-mode switch updates this menu in place, retaining its open state.
-      hideBubble(); refresh(true);
+      ++bubbleModeRevision;
+      hideBubble(); closeBubbleItem(); closeBubbleEditor(); qeditClose();
+      if (bubbleCfgLoad) bubbleCfgLoad.controller.abort();
+      bubbleCfgLoad = null;
+      ++bubbleCfgReadSeq; bubbleCfgMode = null; bubbleCfg = null; bubbleLib = [];
+      bubbleSeq = bubbleDefaultQueue();
+      var ownModeRevision = bubbleModeRevision;
+      loadBubbleCfg().catch(function (error) { if (ownModeRevision === bubbleModeRevision && error?.name !== 'AbortError') assetFailure(error); }); refresh(true);
       requestAnimationFrame(function () { if (menuOpen) positionMenu(); });
     });
     function endDrag(e, clickAllowed, preserveIntent) {
@@ -11511,7 +11733,8 @@
         }, 1500);
       } catch (err) {}
     });
-    loadBubbleCfg().catch(assetFailure);
+    var initialBubbleModeRevision = bubbleModeRevision;
+    loadBubbleCfg().catch(function (error) { if (initialBubbleModeRevision === bubbleModeRevision && error?.name !== 'AbortError') assetFailure(error); });
     if (window.whaleDesktop && window.whaleDesktop.testMode) {
       window.__whaleRenderTest = Object.freeze({
         refresh: refresh, usage: refreshUsageMain, next: bubbleNext, close: hideBubble,
@@ -11602,23 +11825,8 @@
       refresh(true);
     });
     var LAST_TURN_URL = '/dsh-whale/last-turn.json';
-    var accountNoticeClient = window.WhaleAccountNotices && window.WhaleAccountNotices.create({
-      enabled: function () { return bubbleOn && turnCostOn && !document.hidden && (!window.WhaleAccountView || window.WhaleAccountView.mode !== 'subscription'); },
-      enqueue: function (record, hooks) {
-        var notice = Object.freeze({ noticeType: 'account', id: record.id, scope: record.scope,
-          label: '账户新增消耗', amount: record.amount, currency: record.currency, costState: 'observed',
-          tokens: null, concurrent: record.concurrent,
-          note: '自上次消费提示以来的账户已观测新增扣费；可能包含并行任务、其他设备或延迟入账，不归属于某个对话。' });
-        return whaleSysPush({ kind: 'cost', amount: notice.amount, notice: notice, rank: 2,
-          isValid: hooks.valid, onShown: hooks.shown, onDiscard: hooks.discarded });
-      }
-    });
-    function pollAccountNotices() { if (accountNoticeClient) return accountNoticeClient.poll(); }
-    if (accountNoticeClient) {
-      document.addEventListener('visibilitychange', function () { if (document.hidden) accountNoticeClient.invalidate(); else pollAccountNotices(); });
-      window.addEventListener('whale-account-view', function () { accountNoticeClient.invalidate(); pollAccountNotices(); });
-      window.addEventListener('whale-refresh', function () { accountNoticeClient.invalidate(); pollAccountNotices(); });
-    }
+    // Balance refreshes update the live account ledger. Only a terminal root
+    // turn enters the notification queue, including its recorded child usage.
     var lastCostSeq = 0;
     var lastCostAligned = false;
     var lastCostId = '';
@@ -11660,7 +11868,6 @@
       } catch (err) { lastCostPending = false; }
     }
     setInterval(pollLastTurn, 1000);
-    setInterval(pollAccountNotices, 1000);
   }
   if (dshwEnabled) {
     try {

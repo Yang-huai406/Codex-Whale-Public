@@ -32,6 +32,15 @@ class PrivacyGates(unittest.TestCase):
     def test_database_sidecar(self):
         self.reject('assets/cache.sqlite-wal', b'database', 'Unexpected file type')
 
+    def test_subscription_bubble_configuration(self):
+        self.reject('docs/.dshw-bubble-subscription.json', b'{}', 'Private or binary file')
+
+    def test_shared_bubble_configuration(self):
+        self.reject('docs/.dshw-bubble-shared.json', b'{}', 'Private or binary file')
+
+    def test_linux_installation_receipt(self):
+        self.reject('docs/linux-installation.json', b'{}', 'Private or binary file')
+
     def test_other_user_path(self):
         value = 'C:/' + 'Users/' + 'synthetic-person/private.txt'
         self.reject('docs/private.md', value.encode(), 'Privacy review required')

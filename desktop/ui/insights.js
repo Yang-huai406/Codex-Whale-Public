@@ -14,41 +14,56 @@
     });
   }
   function open() {
+    const mode = window.WhaleAccountView?.mode, subscription = window.WhaleSubscriptionView;
     const dialog = document.createElement('dialog'); dialog.className = 'whale-v3-dialog';
     text(dialog, 'h2', window.WhaleAccountView?.mode==='subscription'?'会员额度详情':'DeepSeek 峰谷'); const content = document.createElement('div'); dialog.append(content);
     const actions = document.createElement('div'); actions.className = 'dialog-actions'; const refresh = text(actions, 'button', '刷新'), close = text(actions, 'button', '关闭'); dialog.append(actions);
     let generation = 0;
-    async function load() {
+    function renderSubscription() {
+      if (!dialog.isConnected || mode !== window.WhaleAccountView?.mode) return;
+      const sub = subscription.snapshot(); content.replaceChildren();
+      text(content, 'h3', 'Codex 订阅');
+      if (sub.status !== 'ready' || sub.scanLimited || sub.windows.some(w => w.stale)) text(content, 'p', sub.reason);
+      for (const item of sub.windows) {
+        const box = text(content, 'section', ''); text(box, 'strong', item.label);
+        text(box, 'p', subscription.windowText(item));
+        if (item.usedPercent !== null) { const progress = document.createElement('progress'); progress.max = 100; progress.value = item.usedPercent; progress.setAttribute('aria-label', item.label + '已用'); box.append(progress); }
+        text(box, 'p', '重置时间：' + item.resetText);
+        if (item.observedAt !== null) text(box, 'small', '最近观测：' + subscription.date(item.observedAt));
+        if (item.stale) text(box, 'p', item.statusText + '；这里显示本机最近观测到的官方快照，不表示订阅到期。');
+      }
+      text(content, 'h3', '本机已观测 token（近 7 天）');
+      for (const [key, label] of Object.entries({ total: '总量', input: '输入', output: '输出', cachedInput: '缓存输入', reasoningOutput: '推理输出', last5Hours: '滚动 5 小时' })) text(content, 'p', label + '：' + subscription.tokenText(sub.tokens[key], sub.tokens.complete));
+      if (sub.tokens.complete === false) text(content, 'p', '扫描结果不完整，目前显示部分已观测记录。');
+      text(content, 'small', '本机观测不包含其他设备的全部用量。缓存输入、推理输出可能为输入/输出的子集；不要重复相加。官方百分比不能换算为固定的剩余 token。');
+    }
+    async function load(force = false) {
       const own = ++generation; refresh.disabled = true; content.replaceChildren(); text(content, 'p', '正在读取…');
       try {
+        if (mode === 'subscription') {
+          const result = await subscription.refresh({ force });
+          if (own === generation && dialog.isConnected && mode === window.WhaleAccountView?.mode) {
+            renderSubscription(); if (force) window.whaleToast?.(subscription.refreshMessage(result));
+          }
+          return;
+        }
         const response = await fetch('/api/insights', { cache: 'no-store' }); if (!response.ok) throw Error('暂时无法读取额度'); const data = await response.json();
-        if (own !== generation || !dialog.isConnected) return; content.replaceChildren(); const sub = data.subscription || {};
-        if(window.WhaleAccountView?.mode!=='subscription') {
+        if (own !== generation || !dialog.isConnected || mode !== window.WhaleAccountView?.mode) return; content.replaceChildren();
+        if(mode!=='subscription') {
           const p=data.pricing||{};
           if(p.visible){text(content,'p',p.phase==='peak'?'当前为高峰期':p.phase==='off-peak'?'当前为谷期':'规则待更新');text(content,'p','下次切换：'+time(p.nextChangeAt));text(content,'p',p.note||'');}
           else text(content,'p','当前 API 没有适用的峰谷时段。');
           return;
         }
-        text(content, 'h3', 'Codex 订阅');
-        if (!sub.available) text(content, 'p', sub.reason || '暂无可用订阅额度记录。使用订阅账号完成一次 Codex 请求后刷新。');
-        for (const item of sub.windows || []) {
-          const box = document.createElement('section'); content.append(box);
-          const valid = item.usedPercent !== null && item.usedPercent !== undefined && Number.isFinite(Number(item.usedPercent));
-          text(box, 'strong', window.WhaleAccountView.quotaLabel(item));
-          text(box, 'p', valid ? `已用 ${Number(item.usedPercent).toFixed(1)}% · 剩余 ${Math.max(0, 100 - Number(item.usedPercent)).toFixed(1)}%${item.stale ? '（数据已过期）' : ''}` : '额度比例未知');
-          if (valid) { const progress = document.createElement('progress'); progress.max = 100; progress.value = Math.max(0, Math.min(100, item.usedPercent)); progress.setAttribute('aria-label', item.label || '额度'); box.append(progress); }
-          text(box, 'p', '重置时间：' + time(item.resetsAt));
-        }
-        text(content, 'h3', '本机已观测 token（近 7 天）'); const tokens = sub.tokens || data.tokens || {};
-        for (const [key, label] of Object.entries({ total: '总量', input: '输入', output: '输出', cachedInput: '缓存输入', reasoningOutput: '推理输出' })) text(content, 'p', `${label}：${Number.isFinite(tokens[key]) ? tokens[key].toLocaleString() : '暂无记录'}`);
-        if (Number.isFinite(tokens.last5Hours)) text(content, 'p', '滚动 5 小时：' + tokens.last5Hours.toLocaleString() + ' token');
-        if (tokens.complete === false) text(content, 'p', '扫描结果不完整，目前显示部分已观测记录。' + (tokens.note || ''));
-        text(content, 'small', '本机观测不包含其他设备的全部用量。缓存输入、推理输出可能为输入/输出的子集；不要重复相加。官方百分比不能换算为固定的剩余 token。');
-        const pricing = data.pricing || {};
       } catch (error) { if (own === generation) { content.replaceChildren(); text(content, 'p', error.message || '读取失败，请稍后重试'); } }
       finally { if (own === generation) refresh.disabled = false; }
     }
-    refresh.onclick = load; close.onclick = () => dialog.close(); dialog.onclose = () => { generation++; dialog.remove(); }; document.body.append(dialog); dialog.showModal(); load();
+    const unsubscribe = mode === 'subscription' ? subscription.onChange(renderSubscription) : () => {};
+    const modeChanged = () => dialog.close(); window.addEventListener('whale-account-view', modeChanged);
+    const timer = setInterval(() => { if (dialog.isConnected && !document.hidden) load(); }, 30000);
+    refresh.onclick = () => load(true); close.onclick = () => dialog.close();
+    dialog.onclose = () => { generation++; clearInterval(timer); unsubscribe(); window.removeEventListener('whale-account-view', modeChanged); dialog.remove(); };
+    document.body.append(dialog); dialog.showModal(); load();
   }
   const menu = document.querySelector('.dshwv-menu');
   if (menu) {

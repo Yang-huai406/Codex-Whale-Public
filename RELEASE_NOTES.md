@@ -1,70 +1,74 @@
-# Codex-v0.4(fixixed)
+# Codex-v0.4.1
 
-**最新稳定修复版发行说明。** 对外名称精确为 `Codex-v0.4(fixixed)`，发行标签为 [`codex-v0.4.0(fixixed)`](https://github.com/Yang-huai406/Codex-Whale-Public/releases/tag/codex-v0.4.0%28fixixed%29)；`fixixed` 是本次约定拼写。内部版本仍为 `0.4.1`，构建标识为 `surface-audio-fix-20261007`。
+当前安装包为 `Codex-v0.4.1.zip`，源码包为 `Codex-v0.4.1-source.zip`；程序与插件版本 `0.4.1`，构建 `release-candidate-041-20261215`。正式发行标签 `codex-v0.4.1`。维护者已确认正式上传；安装包与源码、校验和见[本版 Release](https://github.com/Yang-huai406/Codex-Whale-Public/releases/tag/codex-v0.4.1)。构建标识保留已测试运行基线的名称，远端发布状态以该页面为准。
 
-当前维护仓库为 [Yang-huai406/Codex-Whale-Public](https://github.com/Yang-huai406/Codex-Whale-Public)，目标分支 `main`，维护者与新仓库所有者是 [Yang-huai406](https://github.com/Yang-huai406)。项目沿用 [MeteorNOX](https://github.com/MeteorNOX) 原作 [DeepSeek-Balance-Whale-Widget](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget) 的来源与许可，保留其原作者/上游仓库所有者身份，以及 [1llysviel](https://github.com/1llysviel) 的[上游 macOS PR #128](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/pull/128) 与已有署名。新仓库现有 fixed Release 保留，不覆盖历史标签或附件；本文上游 issue 编号仍链接上游原 issue。
+本版整合已验证的主轮统一提示与四项稳定性修复，保留此前 API 余额、订阅额度、共享后续气泡、角色、音效、本地工坊和 Linux X11 预览。
 
-## 本次修复
+## 主要变更
 
-### Windows 白屏遮挡保护
+- 普通与 Ultra 都在主轮结束后统一提示，合并可可靠归属的子代理用量；余额轮询继续记账，不再中途弹消费气泡。
+- 主轮结束前发现新会话并完成追赶，已知未结束子代理最多等待 3 秒；用量不完整/价格缺失保持未知，晚到记录只修订账本，不重复提示或音效。
+- 修正逻辑尺寸不变、仅像素取整或采样版本变化引起的误隐藏，保留真实区域故障、DPI/尺寸改变及渲染异常保护。
+- 提供显示/隐藏快捷键设置、禁用及恢复默认；冲突/保存失败保留旧键，启动占用保留配置，关闭子设置框保留父窗口键盘焦点。
+- Windows 窗口发现按轮查询当前会话，使用原生查询筛选候选，避免重复托管查询。
+- 固定余额显示与 Codex 会话来源隔离；没有匹配的会话余额连接时只记录 token，不把固定钱包当作会话账单。
+- 整理公开安装/源码包、详细使用说明、开发历程、issue 对应与已知问题，排除私人设置、账本、会话、回执、缓存及 Git 历史。
 
-此前的区域裁剪只相信调用与缓存；裁剪无效或失效后，窗口仍可能显示。本次独立原生监控核对完整区域、窗口/进程身份和几何代次，显示只接受当前验证；区域失效、持续无法验证、监控失联或渲染异常时先撤销显示，限定恢复次数并重新核验。正常动画更新保留已验证区域，避免确认竞争导致反复闪现。
+## Issue 对应与边界
 
-这是已证实保护缺口的修复。用户录屏无法唯一确定其设备上的触发根因；合法区域内部的显卡合成故障、Electron 主线程永久卡死等仍有边界，不能承诺所有白屏根治。相关 [#121](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/issues/121) 仍属部分覆盖，不据此关闭 issue。
+本版解决 [#13](https://github.com/Yang-huai406/Codex-Whale-Public/issues/13) 音效设置、[#14](https://github.com/Yang-huai406/Codex-Whale-Public/issues/14) 订阅气泡、[#15](https://github.com/Yang-huai406/Codex-Whale-Public/issues/15) 长日志额度尾读、[#28](https://github.com/Yang-huai406/Codex-Whale-Public/issues/28) 快捷键；[#20](https://github.com/Yang-huai406/Codex-Whale-Public/issues/20) 高 DPI 已有量化修复但原设备验收待补；[#21](https://github.com/Yang-huai406/Codex-Whale-Public/issues/21) 是 Linux X11 独立预览，原生 Wayland与自动跟随未实现。
 
-### 小黄鸭连点音效
+刷新、Windows 查询和来源隔离参考 [PR #19](https://github.com/Yang-huai406/Codex-Whale-Public/pull/19)、[PR #30](https://github.com/Yang-huai406/Codex-Whale-Public/pull/30)、[PR #32](https://github.com/Yang-huai406/Codex-Whale-Public/pull/32) 的对应问题；本包实现不代表这些 PR 已合并。维护者以 `not_planned` 关闭的验收/调查事项，不计作已完成硬件验收。
 
-按下/松开从直接硬停止改为 **8ms 短交叉淡变**。**90ms 内过密按下声音及其配对松开合并**，实际鼠标点击和动画照常处理，没有排队补播；有效长按的松开及时淡出，超过 250ms 才准备好的交互声丢弃。静音、隐藏与退出清理声音和尾音，旧解码不能复活。
+退款/跨日统计边界、Mac 调度中心、全部显示器/显卡和真实账号验收继续保留。完整表见 [本版 issue 状态](docs/ISSUE-STATUS-0.4.1.md)、[已知问题](docs/KNOWN-ISSUES-0.4.1.md)。
 
-任务完成的整组声音、设置试听与交互声音分开调度。单击、长按仍使用原素材；极密点击不要求每次都发出一个新声音。数字波形改善不替代用户在实际耳机/扬声器上的试听。
+## 使用、测试与恢复
 
-### 安装结果检查
+Windows 需要 Codex 插件 CLI、含 npm 的 Node.js 24+ 和首次下载 Electron 的网络。完整解压后运行 `安装插件.cmd`，保存自己本次安装的私有回执；核对 `buildRevision: release-candidate-041-20261215`，新建聊天加载技能/MCP。ZIP 不是离线 EXE。
 
-Windows 安装器核对实际运行构建，避免只看到代码复制成功就误报新版已启动。允许等待 Codex 或保留主动暂停；恢复窗口后还应核对 `rendererReady` 与 `surfaceGuard.verified`。实际版本相同的更新需要同时看 `buildRevision`。
+普通多工具任务和 Ultra 子代理任务执行中不应反复弹消费记录，主轮结束后出现合并提示。取消报告已记录用量，金额未知不是零；“期间账户新增消耗”不是精确本轮账单，实际服务端扣费时机由服务端决定。
 
-## 沿用功能与 issue 边界
+功能基线有 724 项自动测试、12 项发行隐私门禁和 4 个实际 Electron 气泡场景通过，Windows 原生区域/快捷键验证通过。最终包的元数据、哈希、解压与安装预检另见 [测试说明](docs/TESTING-0.4.1.md) 与成品验证报告，历史数量不累加。Mac、Linux 原生桌面、175% 实际显示器、真实订阅和长期稳定性未在本轮验收。
 
-沿用 fixed 的多提供商/profile/project 配置解析、命名余额连接、独立 GET/POST JSON 与专用认证、有界自动探测和候选确认、NewAPI raw quota 单位处理、不限额哨兵识别，以及账户新增消费去重、订阅窗口、本机 token、角色/气泡/音效、本地工坊、位置记忆与汇率。
+Windows 先运行自己的 `rollback-package.ps1 -CheckOnly`，核对回执目标后再执行回滚；默认保留最新设置、素材和账本。Mac/Linux 按自己的对应回执恢复，不能使用维护者备份。完整步骤见 [README](README.md)。
 
-“OpenAI-compatible”不等于提供标准余额接口；只有明确单位和范围的可靠金额参与统计。自动探测不盲试管理接口、不保证所有中转站可用。并行账户消费不能归给单个聊天，失败或取消也不等于免费。
+[开发历程](docs/DEVELOPMENT-0.4.1.md) · [隐私范围](docs/PRIVACY-0.4.1.md) · [正式发布材料](docs/GITHUB-RELEASE-0.4.1.md)
 
-逐项对应见 [本次 issue 状态表](docs/ISSUE-STATUS-FIXIXED.md)，开发过程见 [开发历程](docs/DEVELOPMENT-FIXIXED.md)。#177 全局空白点击关闭未采用，Mac 等未实测能力不标为完成。
+## 来源与历史
 
-## 使用与升级
+维护仓库为 [Yang-huai406/Codex-Whale-Public](https://github.com/Yang-huai406/Codex-Whale-Public)，沿用 [MeteorNOX](https://github.com/MeteorNOX) 上游项目来源和素材条款，保留 [1llysviel](https://github.com/1llysviel) 的[macOS PR #128](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/pull/128) 代码与署名。
 
-安装包为 `Codex-v0.4(fixixed).zip`，源码包为 `Codex-v0.4(fixixed)-source.zip`；GitHub 材料包用于后续发布准备，不能代替安装包。完整操作见 [README](README.md)。
+下文是历史构建摘要，只记录功能演进；不据此认定同名远端 Release 当前存在，也不把历史验证数字相加到本版。
 
-GitHub 会规范化附件名中的括号等字符，安装包下载名可能为 `Codex-v0.4.fixixed.zip`。以发布页实际名称及对应 SHA-256 校验索引为准；附件名规范化不更改包内容、Release 标题或精确标签。
+---
+# 历史构建摘要
 
-1. Windows 需要支持插件注册的 Codex、Node.js 24+（含 npm）和首次下载 Electron 的网络；ZIP 不是离线 EXE。
-2. 完整解压到固定目录，保留旧版和备份，运行 `安装插件.cmd`，保存输出的私有回执。
-3. 打开 Codex；主动暂停会保留，可用 `启动桌面挂件.cmd` 恢复。
-4. 在插件目录执行 `node .\scripts\control.mjs status`，确认 `version: 0.4.1`、`buildRevision: surface-audio-fix-20261007`；Windows 正常显示后 `rendererReady` 和 `surfaceGuard.verified` 为 true。
-5. API 设置使用“重新检测接口”。候选须核对币种、单位和额度范围；没有可靠依据时保留未确认或选择“不查询余额”，不要盲目把 raw quota 当钱。
+## Codex v0.2 与 v0.3 适配阶段
 
-## 验证记录与边界
+从上游小鲸鱼界面和素材发展为独立 Electron 桌面挂件，通过本机监视器与 Codex 同启停，显示当前 API 余额及 USD/CNY 参考换算。随后加入角色、音效组、自定义气泡、本地工坊和位置记忆，修正最小化/恢复、点击区域与取消事件处理。macOS PR #128 的探针和 LaunchAgent 分支持续保留。
 
-| 本次实际执行 | 结果与范围 |
-| --- | --- |
-| 全量自动测试 | 510 项通过，执行于最终安装检查改动之前 |
-| 安装检查等针对测试 | 后续 15 项通过，其中 3 项新增；不是全量 513 项重新执行 |
-| Windows 原生场景 | 150% DPI 下 8 组验证，含区域丢失、错误全窗区域、几何变化、渲染无响应与恢复限制 |
-| 真实素材离线音频 | OfflineAudioContext 中每秒 1/5/10/20 次点击对照；20Hz 两秒操作由 80 次音源启动降至 40 次，未出现削波；没有实际播放声音 |
+这些阶段的文件名和内部版本并不总是一一对应；具体来源与阶段记录见 [开发历程](docs/DEVELOPMENT-0.4.1.md)、[来源记录](PROVENANCE.md)。
 
-此前 fixed 的 482 项自动测试、9 项隐私门禁及 Electron 6 组流程/7 个布局样本/8 张截图属于历史验证，不冒充本轮重跑。最终 ZIP 的隐私、文件范围、哈希、解压和安装预检结果以本次 `release-manifest.json`、`verification-report.json` 为准。
+## v0.4 fixed 与自动检测阶段
 
-测试使用隔离服务与专用窗口，不代表全部真实账号、显卡驱动、Mac、多屏和长期稳定性已验收。Windows 原生采样/恢复时间属于调度参数，不是高负载下硬实时承诺。账本仍不是服务商完整流水，不能仅靠余额拆分同时发生的充值、退款与消费，也不自动重算历史错误口径。详见 [已知限制](docs/KNOWN-ISSUES-FIXIXED.md) 和 [白屏/音效专项说明](docs/SURFACE-AUDIO-FIX-20261007.md)。
+完善多 provider/profile/project 来源读取、命名跟随/固定余额连接、独立 GET/POST JSON 与专用认证、有界自动探测和候选确认。金额按协议区分账户资金、key 限额、不限额及待确认，协议/单位/范围改变建立新基准，不把原始 quota 或未知字段猜成金额。
 
-## 用户验证与回滚
+同时改进本机订阅窗口和 token、提示队列、连击处理、位置恢复与汇率。说明见 [fixed 自动检测](docs/AUTO-PROBE-FIXED.md) 和 [余额连接](docs/PROVIDER-CONNECTIONS-0.4.1.md)。
 
-打开/关闭概览与设置、最小化还原、调整窗口大小和跨屏移动；正文空白区域应可操作，保护撤销计数不应持续增长。仍白屏时先从托盘隐藏/退出挂件，看底层是否恢复，再反馈脱敏构建、DPI、触发步骤及 `surfaceGuard` 字段。
+## fixixed 与 fixed 重建阶段
 
-音效分别测试慢点、连点、长按松开、静音、自定义音组、任务提示与试听。预期硬切/碎裂减少，松手后不排队补叫；最终听感由用户确认。
+历史 `surface-audio-fix-20261007` / `fixed-rebuild-20261010` 构建改进 Windows 原生区域验证和有界恢复，处理真实窗口身份、尺寸、DPI 与证明代次，防止未验证区域持续遮挡桌面。按下/松开采用 8ms 过渡和密集声音合并，保留实际点击、任务整组音效和设置试听。
 
-每位接收者安装时生成自己的 `installation.json` 与 `recovery-scripts/rollback-package.ps1`。使用自己的回执 `-Receipt ... -CheckOnly` 核对恢复目标，再去掉 `-CheckOnly` 执行。前后都可能为 `0.4.1`，须核对备份 `plugin/package.json` 的构建标识；回滚后再次运行 `status`。恢复旧程序和启动配置，保留最新设置、素材和账本。不要使用维护者回执或删除账本代替回滚。
+之后处理平移时的误撤销、高 DPI 像素量化、订阅长日志尾读及强制刷新。其功能与测试属于历史本地实现记录，不在本页断言存在同名公开 Release。详见 [白屏与音效专项](docs/SURFACE-AUDIO-FIX-20261007.md)、[fixed 重建](docs/FIXED-REBUILD-20261010.md)。
 
-公开材料排除私人配置、凭据、账本、会话、日志、截图录屏、回执、缓存和 Git 历史。Mac 桌面组件/LaunchAgent 及署名保留，本次未实机验收，且 Mac 安装入口不自动注册技能/MCP；见 [macOS 文档](docs/MACOS.md)。
+## linux-shared-preview-20261214
 
-## 发行标识与历史保留
+API 与订阅保留独立额度首屏，后续序列和模块库共用，完善旧配置迁移、冲突保护与兼容导出。加入 Linux X11 独立桌面安装、手动启停和可选 XDG autostart；XWayland 为实验，原生 Wayland 与自动跟随未实现。
 
-发行仓库为 **Yang-huai406/Codex-Whale-Public**，分支 **`main`**，标签 **`codex-v0.4.0(fixixed)`**，标题 **Codex-v0.4(fixixed)**。本稳定版设置 `makeLatest: true`，保留旧 fixed Release、历史标签和附件。原迁移、净化与许可记录继续见 [发行时间线](docs/RELEASE-HISTORY.md)、[净化说明](docs/SANITIZATION.md)、[历史提交映射](docs/HISTORY-SANITIZATION.json) 和 [素材分发范围](docs/MATERIALS-PERMISSION.md)。
+这一阶段的稳定快照用于后续可回滚试修；没有因此取得 Linux/Mac 实机验收。见 [共享气泡](docs/SHARED-BUBBLES.md)、[Linux 预览](docs/LINUX-PREVIEW.md)。
+
+## turn-end-preview-20261215
+
+在独立副本中完成主轮结束统一提示、子代理归属与晚到修订、快捷键、Windows 查询、固定钱包来源隔离和偶发闪动修复。功能基线经过自动测试及 Windows 隔离窗口验证，并保留原稳定版本恢复路径。
+
+本次 `Codex-v0.4.1` 正式版本以该功能基线整理公开材料，保留其构建标识以区分旧包；维护者已确认正式上传。

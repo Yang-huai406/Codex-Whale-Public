@@ -6,6 +6,8 @@
 *.bat text eol=crlf
 *.ps1 text eol=crlf
 *.command text eol=lf
+*.sh text eol=lf
+*.desktop text eol=lf
 *.swift text eol=lf
 *.png binary
 *.gif binary

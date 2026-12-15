@@ -199,6 +199,29 @@ export class ConfigStore {
   sourceBinding(source) { return { providerId: source.id, profile: source.profileName, sourceBaseUrl: source.originalBase }; }
   sameBinding(a, b) { return a.providerId === b.providerId && a.profile === b.profile && a.sourceBaseUrl === b.sourceBaseUrl; }
   resolve() { return this.resolveSetting(this.load()); }
+  resolveSession() {
+    const setting = this.load();
+    if (setting.connectionMode !== 'fixed') return this.resolveSetting(setting);
+    // Selecting a wallet changes the display source, not Codex's model,
+    // credentials or session ledger. Legacy display overrides do not authorize
+    // a session request when the actual source has no matching connection.
+    const sessionSetting = { ...setting, connectionMode: 'follow', selectedConnection: '',
+      baseUrl: '', keyEnv: '', legacyConnectionBinding: null };
+    try {
+      const source = this.readSource(sessionSetting);
+      const matched = setting.connections.some(item => item.match.providerId === source.id && item.match.profile === source.profileName);
+      const context = this.resolveSetting({ ...sessionSetting, ...(!matched ? { provider: 'none' } : {}) });
+      return { ...context, canQuery: matched && context.setting.provider !== 'none', sessionSource: true };
+    } catch {
+      // A malformed or unavailable Codex source must not borrow the wallet's
+      // identity, secrets or endpoint merely to retain locally observed tokens.
+      const accountId = crypto.createHash('sha256').update(JSON.stringify(['unavailable-session-v1',
+        this.codexHome, setting.profile, setting.projectDir])).digest('hex').slice(0, 24);
+      return { setting: { ...sessionSetting, provider: 'none' }, accountId, model: '', canQuery: false,
+        sessionSource: true, key: '', baseUrl: '', authHeaders: {}, balanceSecrets: {}, dashboardUrl: '',
+        connectionInfo: { mode: 'follow', source: 'unavailable', sourceLabel: 'Codex 会话来源暂不可用；仅记录本机 token' } };
+    }
+  }
   resolveSetting(setting) {
     let selected, source, baseUrl, id, profileName, effective = {}, authHeaders = {};
     if (setting.connectionMode === 'fixed') {

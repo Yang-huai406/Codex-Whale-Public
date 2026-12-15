@@ -110,8 +110,8 @@ export async function verifyDesktop({ app, window, screen, setHost, setTestCurso
     assert.equal(await ev("WhaleAccountView.setMode('subscription')"),true);
     assert.equal(await ev("WhaleAccountView.mode"),'subscription');
     await ev("WhaleAccountView.toggleBubble(document.querySelector('.dshwv-root'))");
-    await wait("document.querySelector('.whale-account-card')?.textContent.includes('本机近 7 天')",'subscription card uses real insights route');
-    assert.equal(await ev("document.querySelector('.whale-account-card').textContent.includes('不能用百分比换算剩余 token')"),true);
+    await wait("__whaleRenderTest.status().shown && !__whaleRenderTest.status().switching && __whaleRenderTest.status().randomPicks.includes('Codex 订阅')",'subscription uses the shared bubble through the real insights route');
+    assert.equal(await ev("__whaleRenderTest.status().randomPicks.includes('5 小时剩余') && __whaleRenderTest.status().randomPicks.includes('每周剩余') && !document.querySelector('.whale-account-card')"),true);
     fs.writeFileSync(path.join(output,'subscription-mode.png'),(await window.webContents.capturePage()).toPNG());
     assert.equal(await ev("WhaleAccountView.setMode('api')"),true);
     assert.equal(await ev("!!document.querySelector('.whale-account-card')"),false);

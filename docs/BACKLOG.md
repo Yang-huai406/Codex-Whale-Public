@@ -2,6 +2,8 @@
 
 2026-10-05 公开前复核整理。优先级用于分流，不是发布日期承诺。此轮只审查和建单，没有实施功能修复。原讨论作者与来源见各单，未关闭或编辑上游事项。
 
+2026-10-10 本地重建补充：移动闪隐、[#15](https://github.com/Yang-huai406/Codex-Whale-Public/issues/15)、[#20](https://github.com/Yang-huai406/Codex-Whale-Public/issues/20)、刷新及音效处理见 [本轮问题表](FIXED-REBUILD-20261010.md)。[#21 Linux](https://github.com/Yang-huai406/Codex-Whale-Public/issues/21) 仍待实现；[PR #18 的 Spaces 方案](https://github.com/Yang-huai406/Codex-Whale-Public/pull/18) 待补原生验收，本轮不标为完成。
+
 ## 公开前处理与来源核对
 
 | 待办 | 类型 |

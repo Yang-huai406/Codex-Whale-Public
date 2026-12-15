@@ -27,7 +27,10 @@
       failureKind,
       label: failureKind ? '挤不进去...' : known ? (record.source === 'configured-pricing-estimate' ? '本轮消耗（估算）:' : '本轮消耗:') : record.tokens > 0 ? '本轮用量已记录' : '本轮已结束',
       conversationRef: /^[a-f0-9]{8}$/.test(record.conversationRef || '') ? record.conversationRef : '',
-      accountIntervalAmount: record.accountIntervalAmount ?? (record.source === 'shared-key-interval' ? record.amount : null),
+      accountIntervalAmount: Number.isFinite(record.accountIntervalAmount) && record.accountIntervalAmount >= 0
+        ? record.accountIntervalAmount : record.source === 'shared-key-interval' && Number.isFinite(record.amount) ? record.amount : null,
+      accountIntervalCurrency: record.accountIntervalCurrency || record.currency || nativeCurrency,
+      aggregateState: record.aggregateState === 'partial' ? 'partial' : 'complete',
       amount: known ? Number(record.amount) : null,
       currency: record.currency || nativeCurrency,
       costState: known ? record.costState || 'observed' : record.costState === 'pending' ? 'pending' : 'unknown',

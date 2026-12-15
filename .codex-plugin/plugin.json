@@ -1,25 +1,25 @@
 {
   "name": "api-balance-whale",
   "version": "0.4.1",
-  "description": "\u968f Codex \u684c\u9762\u5e94\u7528\u81ea\u52a8\u542f\u505c\u7684 API \u4f59\u989d\u5c0f\u9cb8\u9c7c\uff1b\u65e0\u72ec\u7acb\u7f51\u9875\uff0c\u4fdd\u7559\u62d6\u52a8\u3001\u70b9\u51fb\u3001\u89d2\u8272\u3001\u6c14\u6ce1\u3001\u97f3\u6548\u548c\u8d26\u672c\u3002",
+  "description": "API 余额与订阅用量小鲸鱼；支持 Windows/macOS、Linux X11 桌面预览、整轮用量提示、共享气泡、快捷键、角色与音效工坊。",
   "author": {
     "name": "Yang-huai406",
     "url": "https://github.com/Yang-huai406"
   },
   "skills": "./skills/",
   "interface": {
-    "displayName": "API \u4f59\u989d\u5c0f\u9cb8\u9c7c",
-    "shortDescription": "\u652f\u6301 Windows/macOS \u7684\u4f59\u989d\u4e0e\u8ba2\u9605\u7528\u91cf\u6302\u4ef6\uff0c\u53ef\u8ddf\u968f Codex \u6216\u72ec\u7acb\u663e\u793a\u3002",
-    "longDescription": "\u4fdd\u7559 PR #128 macOS \u652f\u6301\uff1b\u63d0\u4f9b\u5f53\u524d API \u4f59\u989d\u3001\u672c\u673a\u5df2\u89c2\u6d4b token\u3001\u8ba2\u9605\u989d\u5ea6\u5feb\u7167\u3001DeepSeek \u5cf0\u8c37\u3001\u97f3\u6548\u4e0e\u672c\u5730\u5de5\u574a\u3002\u91d1\u989d\u4e0e\u8ba2\u9605\u989d\u5ea6\u5206\u522b\u5c55\u793a\uff0c\u4e0d\u628a\u89c2\u6d4b\u7edf\u8ba1\u5f53\u4f5c\u5b98\u65b9\u8d26\u5355\u3002",
+    "displayName": "API 余额小鲸鱼",
+    "shortDescription": "API 余额、订阅额度和整轮用量的桌面挂件，支持角色与音效自定义。",
+    "longDescription": "保留 PR #128 macOS 支持；提供 API 余额、已观测消费、本机 token 和订阅额度快照。普通与 Ultra 主轮结束后统一提示，合并可可靠归属的子代理用量，晚到记录静默修订。API 与订阅共用后续气泡及模块库，支持快捷键配置、角色音效与本地工坊；Linux X11 为独立桌面预览，尚未实机验收。账户观测与模型价格估算不等同于精确逐请求账单。",
     "developerName": "Yang-huai406",
     "category": "Productivity",
     "capabilities": [
       "Interactive"
     ],
     "defaultPrompt": [
-      "\u663e\u793a API \u4f59\u989d\u5c0f\u9cb8\u9c7c",
-      "\u67e5\u770b\u5f53\u524d API \u4f59\u989d\u4e0e\u4eca\u65e5\u7528\u91cf",
-      "\u68c0\u67e5\u5c0f\u9cb8\u9c7c\u81ea\u52a8\u8ddf\u968f\u72b6\u6001"
+      "显示 API 余额小鲸鱼",
+      "查看当前 API 余额与今日用量",
+      "检查小鲸鱼自动跟随状态"
     ],
     "brandColor": "#146B70",
     "composerIcon": "./assets/DSniang1.png",

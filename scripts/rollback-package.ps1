@@ -21,6 +21,12 @@ if ($saved.previousVersion) {
 }
 $cli=Find-WhaleCodex $saved.codexCli
 $node=Find-WhaleNode
+$sharedBubble=Join-Path $saved.dataDir '.dshw-bubble-shared.json'
+$bubbleExporter=Join-Path $expectedTarget 'scripts\export-legacy-bubbles.mjs'
+if(Test-Path -LiteralPath $sharedBubble){
+    if(!(Test-Path -LiteralPath $bubbleExporter -PathType Leaf)){throw 'Shared bubble export helper is missing. Preserve current data before restoring an older program.'}
+    Invoke-WhaleCommand $node @($bubbleExporter,'--data-dir',$saved.dataDir,'--check')
+}
 $marketReceipt=Join-Path $backup 'marketplace-entry.json'
 if(Test-Path -LiteralPath $marketReceipt){Invoke-WhaleCommand $node @((Join-Path $PSScriptRoot 'marketplace-helper.mjs'),'check-restore',$marketReceipt)}
 if($CheckOnly){@{ok=$true;restoreVersion=$saved.previousVersion;preserveCurrentData=$true;stage=$saved.stage}|ConvertTo-Json;return}
@@ -37,6 +43,9 @@ Assert-WhaleTaskOwner $task $saved.dataDir
 if($task -and (Test-Path -LiteralPath (Join-Path $expectedTarget 'scripts\uninstall-follow.ps1'))){
     if($saved.keepExistingTask){Stop-WhaleExistingTask $task $saved.dataDir $expectedTarget}
     else{& (Join-Path $expectedTarget 'scripts\uninstall-follow.ps1') -DataDir $saved.dataDir}
+}
+if(Test-Path -LiteralPath $sharedBubble){
+    Invoke-WhaleCommand $node @($bubbleExporter,'--data-dir',$saved.dataDir)
 }
 if($saved.stage -in @('plugin-registered','complete')) { Invoke-WhaleCommand $cli @('plugin','remove',('api-balance-whale@'+$saved.marketplace),'--json') }
 if(Test-Path -LiteralPath $expectedTarget){

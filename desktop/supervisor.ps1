@@ -19,7 +19,7 @@ $whaleMutex = [Threading.Mutex]::new($true, ('Local\CodexWhaleWatch-' + $whaleHa
 if (!$whaleFresh) { $whaleMutex.Dispose(); return }
 $whaleStop = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, $whaleStopName)
 [void]$whaleStop.Reset()
-$whaleChild = $null; $whaleSurface = $null; $whaleErrors = $null; $whaleLastSurface = ''
+$whaleChild = $null; $whaleSurface = $null; $whaleErrors = $null; $whaleLastSurface = ''; $whaleLastDiagnostics = $null
 $whaleLastLaunch = [DateTime]::MinValue; $whaleHeartbeat = [DateTime]::MinValue; $whaleLastMessage = ''; $whaleOverlay = '0'; $whaleOwner = '0'
 $whaleSequence = 0
 $whaleStateFile = Join-Path $DataDir 'supervisor-state.json'
@@ -81,10 +81,11 @@ try {
         if ($whaleChild) {
             $whaleCurrentOverlay=[string]$whaleSurface.OverlayHandle
             if ($whaleCurrentOverlay -ne '0' -and $whaleOverlay -ne $whaleCurrentOverlay) { $whaleOverlay=$whaleCurrentOverlay; $whaleTransitionsDisabled=[WhaleWindows]::ConfigureOverlay([long]$whaleOverlay) }
-            $whaleSurfaceReport=$whaleSurface.Report
-            $whaleState['surfaceHeartbeat']=$whaleSurface.Heartbeat
-            $whaleSurfaceKey=if ($whaleSurfaceReport) { @($whaleSurfaceReport.instance,$whaleSurfaceReport.epoch,$whaleSurfaceReport.sequence,$whaleSurfaceReport.ok,$whaleSurfaceReport.reason,$whaleSurfaceReport.revocations) -join '|' } else { '' }
-            if ($whaleSurfaceReport) { $whaleState['surfaceGuard']=$whaleSurfaceReport }
+            $whaleSurfaceBatch=$whaleSurface.Snapshot
+            $whaleSurfaceReport=$whaleSurfaceBatch.report
+            $whaleSurfaceViewport=$whaleSurfaceBatch.viewport
+            $whaleState['surfaceBatch']=$whaleSurfaceBatch
+            $whaleSurfaceKey=@($whaleSurfaceViewport.instance,$whaleSurfaceViewport.handle,$whaleSurfaceViewport.revision,$whaleSurfaceReport.instance,$whaleSurfaceReport.epoch,$whaleSurfaceReport.sequence,$whaleSurfaceReport.ok,$whaleSurfaceReport.reason,$whaleSurfaceReport.regionVerified,$whaleSurfaceReport.logicalVerified,$whaleSurfaceReport.revocations) -join '|'
             if (!$whaleStandalone -and $whaleOverlay -ne '0' -and $whaleState.window -ne '0' -and $whaleOwner -ne $whaleState.window) {
                 if ([WhaleWindows]::Attach([long]$whaleOverlay, [long]$whaleState.window)) { $whaleOwner=[string]$whaleState.window }
             }
@@ -93,17 +94,26 @@ try {
             $whaleState['attached'] = ($whaleOwner -ne '0' -and $whaleOwner -eq $whaleState.window)
             $whaleState['nativeFollowing'] = [WhaleWindows]::IsFollowing()
             $whaleState['visibilityRevision'] = [WhaleWindows]::VisibilityRevision()
+            if ($whaleLastDiagnostics) { $whaleState['visualDiagnostics']=$whaleLastDiagnostics }
+            $whaleState['stackRepairRequests']=$whaleStackRepairs
             # Bounds belong to the native follower. Only lifecycle changes and
             # a one-second heartbeat use IPC/disk; there is no per-move I/O.
             $whaleMessage = if ($whaleState.nativeFollowing) { @($whaleState.mode,$whaleState.mouseButtons,$whaleState.hostAlive,$whaleState.hostPid,$whaleState.window,$whaleState.visible,$whaleState.modal,$whaleState.widgetVisible,$whaleState.visibilityRevision,$whaleState.attached,$whaleState.dpi,$whaleState.bounds.width,$whaleState.bounds.height,'native') -join '|' } else {
                 $whaleStableState=@{}
-                foreach($whaleStateKey in $whaleState.Keys) { if ($whaleStateKey -notin @('surfaceGuard','surfaceHeartbeat','mouseSampleAt')) { $whaleStableState[$whaleStateKey]=$whaleState[$whaleStateKey] } }
+                foreach($whaleStateKey in $whaleState.Keys) { if ($whaleStateKey -notin @('surfaceBatch','mouseSampleAt','visualDiagnostics','stackRepairRequests')) { $whaleStableState[$whaleStateKey]=$whaleState[$whaleStateKey] } }
                 $whaleStableState | ConvertTo-Json -Depth 5 -Compress
             }
             $whalePersistHost = $whaleMessage -ne $whaleLastMessage -or ($whaleNow - $whaleHeartbeat).TotalSeconds -ge 1
             if ($whalePersistHost -or $whaleSurfaceKey -ne $whaleLastSurface) {
                 try {
+                    # Deliver completed native proof before expensive window
+                    # diagnostics or persistence can delay renderer ACKs.
+                    $whaleSequence++; $whaleState['serial'] = $whaleSequence
+                    if (!(Send-WhaleHost $whaleState)) { continue }
+                    $whaleLastSurface=$whaleSurfaceKey
+                    if (!$whalePersistHost) { continue }
                     $whaleState['visualDiagnostics'] = [WhaleWindowDiagnostics]::Snapshot([long]$whaleOverlay, [long]$whaleState.window)
+                    $whaleLastDiagnostics=$whaleState.visualDiagnostics
                     # Capture evidence first. Correct only a verified owned
                     # window below its foreground host, with bounded retries.
                     if ($whaleState.visualDiagnostics.aboveHost) { $whaleStackAttempts = 0 }
@@ -113,16 +123,10 @@ try {
                         }
                     }
                     $whaleState['stackRepairRequests'] = $whaleStackRepairs
-                    $whaleSequence++; $whaleState['serial'] = $whaleSequence
-                    if (Send-WhaleHost $whaleState) {
-                        # Animation ACKs are memory/IPC only. They must not turn
-                        # native dragging into per-frame diagnostic disk writes.
-                        if ($whalePersistHost) {
-                            @{ childPid=$whaleChild.Id; state=$whaleState; native=[WhaleWindows]::FollowMetrics(); at=$whaleNow.ToString('o') } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $DataDir 'follow-state.json') -Encoding utf8
-                            $whaleLastMessage=$whaleMessage; $whaleHeartbeat=$whaleNow
-                        }
-                        $whaleLastSurface=$whaleSurfaceKey
-                    }
+                    # Animation ACKs stay in IPC. Diagnostic disk writes remain
+                    # limited to lifecycle changes and the one-second heartbeat.
+                    @{ childPid=$whaleChild.Id; state=$whaleState; native=[WhaleWindows]::FollowMetrics(); at=$whaleNow.ToString('o') } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $DataDir 'follow-state.json') -Encoding utf8
+                    $whaleLastMessage=$whaleMessage; $whaleHeartbeat=$whaleNow
                 } catch { @{ message=$_.Exception.Message; at=$whaleNow.ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $DataDir 'follow-input-error.json') -Encoding utf8 }
             }
         }

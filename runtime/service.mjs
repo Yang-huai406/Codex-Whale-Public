@@ -22,7 +22,7 @@ export class WhaleService {
     this.previewProvider = null;
     this.previewSelections = new Map(); this.previewGeneration = 0;
     this.previewNow = options.previewNow || Date.now;
-    this.ledger = new UsageLedger(this.config.dataDir);
+    this.ledger = new UsageLedger(this.config.dataDir, { noticePolicy: 'root-turn' });
     this.cache = new Map(); this.inFlight = new Map(); this.turns = new Map(); this.settling = new Set(); this.settlingContexts = new Map();
     this.balanceSequence = 0; this.latestSamples = new Map(); this.latestQueries = new Map();
     this.lastFile = path.join(this.config.dataDir, 'last-turn.json');
@@ -34,8 +34,12 @@ export class WhaleService {
     this.closed = false; this.restored = false; this.recoveryActive = new Set();
     this.cancelledOutcomes = new Set();
     this.recoveryError = '';
+    this.childWaits = new Set(); this.childSettleMs = options.childSettleMs ?? 3000;
+    try { this.ledger.retireNotices(); }
+    catch { this.recoveryError = '旧消费通知暂未迁移；本轮通知仍按整轮结束发布。'; }
   }
   scope(c, currency) { return c.accountId + '-' + currency; }
+  sessionContext() { return this.config.resolveSession?.() || this.config.resolve(); }
   balanceIdentity(c) {
     const s = c.setting || {};
     // Prices and UI preferences do not change the API meter. Its adapter and
@@ -154,8 +158,8 @@ export class WhaleService {
   }
   accountNotices() {
     const { scope, meterKey, eligible, publicScope } = this.accountNoticeContext();
-    const notice = this.closed || !eligible ? null : this.ledger.accountNotice(scope, meterKey);
-    return { ok: true, scope: publicScope, notices: notice ? [notice] : [] };
+    if (!this.closed && eligible) this.ledger.retireNotices(scope);
+    return { ok: true, scope: publicScope, notices: [], policy: 'root-turn' };
   }
   ackAccountNotices(ids) {
     if (this.closed) throw new Error('挂件正在退出，请稍后重试账户消费通知确认');
@@ -268,7 +272,7 @@ export class WhaleService {
   }
   lastTurn() {
     const last = readJson(this.lastFile, { ok: true, seq: 0, turn: null, amount: null, tokens: null, ts: null });
-    const c = this.config.resolve();
+    const c = this.sessionContext();
     if (last.accountId && last.accountId !== c.accountId) return { ok: true, seq: last.seq, turn: null, amount: null, tokens: null, ts: null };
     return normalizeTurnCost(last);
   }
@@ -276,7 +280,7 @@ export class WhaleService {
     if (this.closed || this.settling.has(meta.id)) return;
     if (this.turns.has(meta.id)) { this.updateTurn(meta); return; }
     let context;
-    try { context = this.config.resolve(); } catch { return; }
+    try { context = this.sessionContext(); } catch { return; }
     if (!meta.isSubagent) {
       const session = meta.sessionId || meta.id;
       this.latestStarts.set(session, meta.id);
@@ -284,10 +288,21 @@ export class WhaleService {
       if (waiting) { clearTimeout(waiting.timer); this.noticeTimers.delete(session); }
     }
     const roots = [...this.turns.values()].filter(active => !active.isSubagent);
-    const entry = { ...safeTurn(meta), context, canQuery: true, concurrent: !meta.isSubagent && roots.length > 0 };
+    const entry = { ...safeTurn(meta), context, canQuery: context.canQuery !== false && context.setting.provider !== 'none', concurrent: !meta.isSubagent && roots.length > 0 };
+    if (!meta.isSubagent) entry.rootSessionId = meta.sessionId || meta.id;
+    else if (Object.hasOwn(meta, 'rootSessionId')) entry.rootSessionId = meta.rootSessionId;
+    else if (!Object.hasOwn(meta, 'rootSessionId') && meta.lineageComplete !== false) {
+      // Legacy direct callers have no lineage fields. Resolve only one known
+      // root, never a turn id shared by two conversations.
+      const candidates = [...roots, ...this.settlingContexts.values(),
+        ...this.ledger.load(this.scope(context, context.setting.currency)).events]
+        .filter(root => !root.isSubagent && root.turnId === entry.rootTurnId);
+      const owners = new Map(candidates.map(root => [root.rootSessionId || root.sessionId || root.id, root]));
+      if (owners.size === 1) entry.rootSessionId = owners.keys().next().value;
+    }
     if (!meta.isSubagent) for (const active of roots) active.concurrent = true;
     // Subagents contribute tokens, not overlapping API-balance intervals.
-    entry.start = meta.isSubagent ? null : this.getBalance({ force: true, context });
+    entry.start = meta.isSubagent || !entry.canQuery ? null : this.getBalance({ force: true, context });
     this.turns.set(meta.id, entry);
     this.persistTurn(entry, 'active');
     if (entry.start) entry.start.then(sample => {
@@ -300,7 +315,9 @@ export class WhaleService {
     const turn = this.turns.get(meta.id);
     if (!turn) return;
     turn.byModel = safeUsage(meta.byModel || turn.byModel);
-    if (meta.rootTurnId) turn.rootTurnId = meta.rootTurnId;
+    if (Object.hasOwn(meta, 'rootTurnId')) turn.rootTurnId = typeof meta.rootTurnId === 'string' ? meta.rootTurnId : '';
+    if (Object.hasOwn(meta, 'rootSessionId')) turn.rootSessionId = meta.rootSessionId;
+    if (typeof meta.lineageComplete === 'boolean') turn.lineageComplete = meta.lineageComplete;
     if (meta.ts) turn.ts = meta.ts;
     turn.failureKind = meta.failureKind === 'high-demand' ? 'high-demand' : null;
     this.persistTurn(turn, 'active');
@@ -315,13 +332,13 @@ export class WhaleService {
     if (this.restored) return [...this.recoveryActive];
     this.restored = true;
     let current;
-    try { current = this.config.resolve(); } catch {}
+    try { current = this.sessionContext(); } catch {}
     const waiting = [];
     for (const saved of this.journal.list()) {
       const matches = current?.accountId === saved.accountId && current.setting.currency === saved.currency;
       const context = matches ? { ...current, setting: { ...current.setting, models: saved.pricing } } :
         { accountId: saved.accountId, model: '', setting: { currency: saved.currency, models: saved.pricing } };
-      const turn = { ...saved.meta, context, canQuery: matches, startSample: saved.start,
+      const turn = { ...saved.meta, context, canQuery: matches && context.canQuery !== false && context.setting.provider !== 'none', startSample: saved.start,
         start: Promise.resolve(saved.start || { ok: false }), concurrent: saved.concurrent };
       if (saved.stage === 'pending-cost') {
         // A restart cannot turn a later shared-key debit into an exact old bill.
@@ -348,12 +365,18 @@ export class WhaleService {
   finishTurn(meta) {
     if (this.closed) return Promise.resolve();
     if (meta.statusCorrection === true && meta.outcome === 'aborted') { this.cancelOutcomeNotice(meta); return Promise.resolve(); }
+    if (meta.lineageCorrection === true && meta.isSubagent) {
+      this.correctChildLineage(meta); return Promise.resolve();
+    }
     const turn = this.turns.get(meta.id);
     if (!turn) return Promise.resolve();
     this.turns.delete(meta.id);
     this.settling.add(meta.id); this.settlingContexts.set(meta.id, turn);
     this.persistTurn(turn, 'settling', meta);
-    const job = this.settleTurn(meta, turn).finally(() => { this.settling.delete(meta.id); this.settlingContexts.delete(meta.id); this.jobs.delete(job); });
+    const job = this.settleTurn(meta, turn).finally(() => {
+      this.settling.delete(meta.id); this.settlingContexts.delete(meta.id); this.jobs.delete(job);
+      for (const waiting of this.childWaits) waiting.check();
+    });
     this.jobs.add(job); return job;
   }
   async settleTurn(meta, turn) {
@@ -361,7 +384,11 @@ export class WhaleService {
     let outcome = meta.outcome || 'completed';
     const ownUsage = safeUsage(meta.byModel || turn.byModel);
     const base = { id: meta.id, sessionId: meta.sessionId || turn.sessionId, turnId: meta.turnId,
-      rootTurnId: meta.rootTurnId || turn.rootTurnId || meta.turnId, ts: meta.ts || Date.now(), outcome,
+      rootTurnId: meta.rootTurnId || turn.rootTurnId || meta.turnId,
+      rootSessionId: meta.rootSessionId || turn.rootSessionId || (!turn.isSubagent ? meta.sessionId || turn.sessionId || meta.id : ''),
+      parentThreadId: meta.parentThreadId || turn.parentThreadId || '',
+      lineageComplete: meta.lineageComplete ?? turn.lineageComplete ?? true,
+      ts: meta.ts || Date.now(), outcome,
       partial: !!turn.partial, historical: !!meta.historical, accountId: context.accountId,
       failureKind: outcome === 'failed' && meta.failureKind === 'high-demand' ? 'high-demand' : null };
     if (turn.isSubagent || meta.isSubagent) {
@@ -371,10 +398,14 @@ export class WhaleService {
         model: (Object.keys(ownUsage).join(' + ') || context.model || '未知模型') + ' · 子任务用量',
         cost: estimate, costState: estimate === null ? 'unknown' : 'estimated', tokens: tokenTotal(ownUsage),
         source: estimate === null ? 'subagent-token-only' : 'subagent-pricing-estimate' });
-      this.reviseRootEstimate(scope, base.rootTurnId);
+      for (const target of new Set([scope, ...this.ledger.scopes().filter(item => item.startsWith(context.accountId + '-'))])) {
+        this.reviseRootEstimate(target, base.rootTurnId, base.rootSessionId);
+      }
       this.journal.remove(meta.id);
       return;
     }
+    const waiting = this.waitForChildren(base, context);
+    const childWait = typeof waiting.then === 'function' ? await waiting : waiting;
     const start = await turn.start || { ok: false };
     if (this.closed) return;
     turn.startSample = safeSample(start); this.persistTurn(turn, 'settling', meta);
@@ -382,10 +413,12 @@ export class WhaleService {
     if (this.closed) return;
     let amount = null, source = 'token-only', costState = 'unknown', note = '没有可用的起止余额或模型价格，金额未知。';
     let currency = end.currency || start.currency || context.setting.currency;
-    const children = this.ledger.load(this.scope(context, context.setting.currency)).events.filter(e => e.isSubagent && e.rootTurnId === base.rootTurnId);
-    const combined = mergeUsage([ownUsage, ...children.map(e => e.byModel || {})]);
+    const children = this.ledger.load(this.scope(context, context.setting.currency)).events.filter(e => this.childBelongsTo(e, base));
+    const unfinished = this.activeChildren(base, context).filter(child => !children.some(e => e.id === child.id));
+    const combined = mergeUsage([ownUsage, ...children.map(e => e.byModel || {}), ...unfinished.map(child => child.byModel || {})]);
     const estimate = estimateUsage(combined, context.setting, meta.ts || Date.now());
-    if (estimate !== null && !turn.partial && !children.some(e => e.partial)) {
+    const aggregateIncomplete = childWait.incomplete || meta.scanComplete === false || children.some(e => e.partial || e.lineageComplete === false);
+    if (estimate !== null && !turn.partial && !aggregateIncomplete) {
       amount = estimate; currency = context.setting.currency; source = 'configured-pricing-estimate'; costState = 'estimated';
       note = '根据 Codex 记录的 token 数量与手动配置价格估算，包含本主轮已记录的子任务用量；服务商折扣、缓存策略和账单延迟可能造成差异。';
     }
@@ -398,6 +431,7 @@ export class WhaleService {
     }
     if (amount === null) note = '没有可验证的本轮账单或完整 token 价格估算，本轮费用未知；账户期间扣费可能来自其他对话、设备或延迟入账，不能归给本轮。';
     if (meta.historical && amount === null) note = '已恢复任务状态及可用 token 记录；任务结束时没有可靠余额采样，不能把停机期间其他扣费归入本轮。';
+    if (aggregateIncomplete) note = '本轮已结束，部分子任务用量仍待同步；已记录 token 保留，整体金额未知。后来收到的用量只修订此记录，不再弹出或播放音效。';
     const label = source === 'configured-pricing-estimate' ? '本轮消耗（估算）:' : '本轮费用未知:';
     const tokens = tokenTotal(combined);
     if(this.cancelledOutcomes.has(meta.id)){outcome='aborted';base.outcome='aborted';base.failureKind=null;}
@@ -406,7 +440,10 @@ export class WhaleService {
       accountIntervalAmount, accountIntervalCurrency: end.currency || start.currency || context.setting.currency,
       conversationRef: createHash('sha256').update(String(base.sessionId || base.id)).digest('hex').slice(0, 8),
       completionKind, notify: !meta.historical && !!completionKind && (outcome === 'completed' ? meta.notify !== false : meta.statusNotify === true || outcome === 'aborted' && this.cancelledOutcomes.has(meta.id)),
-      concurrent: !!turn.concurrent, childTurns: children.length, ownByModel: ownUsage, byModel: combined,
+      concurrent: !!turn.concurrent, childTurns: children.length + unfinished.length, ownByModel: ownUsage, byModel: combined,
+      aggregateState: aggregateIncomplete ? 'partial' : 'complete', pendingChildTurns: childWait.pending,
+      scanComplete: meta.scanComplete !== false,
+      childScope: this.scope(context, context.setting.currency),
       pricing: context.setting.models };
     const scope = this.scope(context, currency);
     const models = Object.keys(combined).join(' + ') || context.model || '未知模型';
@@ -424,15 +461,57 @@ export class WhaleService {
     } else this.journal.remove(meta.id);
     this.queueNotice(scope, event);
   }
-  reviseRootEstimate(scope, rootTurnId) {
+  childBelongsTo(child, root) {
+    return child.isSubagent && child.lineageComplete !== false && !!root.rootSessionId &&
+      child.rootTurnId === root.rootTurnId && child.rootSessionId === root.rootSessionId;
+  }
+  activeChildren(root, context) {
+    return [...this.turns.values(), ...this.settlingContexts.values()].filter(child =>
+      child.context.accountId === context.accountId && this.childBelongsTo(child, root));
+  }
+  waitForChildren(root, context) {
+    if (!this.activeChildren(root, context).length) return { incomplete: false, pending: 0 };
+    return new Promise(resolve => {
+      let timer, finished = false;
+      const done = incomplete => {
+        if (finished) return;
+        finished = true;
+        const pending = this.activeChildren(root, context).length;
+        clearTimeout(timer); this.childWaits.delete(waiting);
+        resolve({ incomplete, pending });
+      };
+      const waiting = { check: () => { if (this.closed || !this.activeChildren(root, context).length) done(this.closed); }, cancel: () => done(true) };
+      this.childWaits.add(waiting);
+      timer = setTimeout(() => done(true), Math.max(0, this.childSettleMs));
+    });
+  }
+  correctChildLineage(meta) {
+    if (meta.lineageComplete !== true || typeof meta.rootSessionId !== 'string' || !meta.rootSessionId ||
+        typeof meta.rootTurnId !== 'string' || !meta.rootTurnId) return;
+    const scopes = this.ledger.scopes();
+    for (const scope of scopes) {
+      const child = this.ledger.find(scope, { id: meta.id });
+      if (!child?.isSubagent) continue;
+      this.ledger.revise(scope, child.id, { rootSessionId: meta.rootSessionId, rootTurnId: meta.rootTurnId,
+        parentThreadId: meta.parentThreadId || child.parentThreadId, lineageComplete: true });
+      for (const target of scopes.filter(item => item.startsWith(child.accountId + '-'))) {
+        this.reviseRootEstimate(target, meta.rootTurnId, meta.rootSessionId);
+      }
+    }
+  }
+  reviseRootEstimate(scope, rootTurnId, rootSessionId) {
     const events = this.ledger.load(scope).events;
-    const root = events.find(e => !e.isSubagent && e.turnId === rootTurnId && e.ownByModel);
+    const root = events.find(e => !e.isSubagent && e.turnId === rootTurnId && e.rootSessionId === rootSessionId && e.ownByModel);
     if (!root) return;
-    const children = events.filter(e => e.isSubagent && e.rootTurnId === rootTurnId);
-    const combined = mergeUsage([root.ownByModel, ...children.map(e => e.byModel || {})]);
-    const patch = { tokens: tokenTotal(combined), byModel: combined, childTurns: children.length };
+    const childEvents = root.childScope && root.childScope !== scope ? this.ledger.load(root.childScope).events : events;
+    const children = childEvents.filter(e => this.childBelongsTo(e, root));
+    const unfinished = this.activeChildren(root, { accountId: root.accountId }).filter(child => !childEvents.some(e => e.id === child.id));
+    const combined = mergeUsage([root.ownByModel, ...children.map(e => e.byModel || {}), ...unfinished.map(child => child.byModel || {})]);
+    const pending = unfinished.length;
+    const complete = !root.partial && root.scanComplete !== false && !pending && !children.some(e => e.partial);
+    const patch = { tokens: tokenTotal(combined), byModel: combined, childTurns: children.length + pending,
+      pendingChildTurns: pending, aggregateState: complete ? 'complete' : 'partial' };
     if (root.pricing && ['configured-pricing-estimate', 'token-only'].includes(root.source)) {
-      const complete = !root.partial && !children.some(e => e.partial);
       const estimate = complete ? estimateUsage(combined, { models: root.pricing }, root.ts) : null;
       if (estimate !== null && ['configured-pricing-estimate', 'token-only'].includes(root.source)) {
         Object.assign(patch, { cost: estimate, amount: estimate, costState: 'estimated', source: 'configured-pricing-estimate',
@@ -481,10 +560,10 @@ export class WhaleService {
     if(this.cancelledOutcomes.size>256)this.cancelledOutcomes.delete(this.cancelledOutcomes.values().next().value);
     const session=meta.sessionId||meta.id, waiting=this.noticeTimers.get(session);
     if(waiting?.id===meta.id){clearTimeout(waiting.timer);this.noticeTimers.delete(session);}
-    let c;try{c=this.config.resolve();}catch{return;}
+    let c;try{c=this.sessionContext();}catch{return;}
     const patch={outcome:'aborted',completionKind:'cancelled',failureKind:null,notify:!meta.historical&&!meta.isSubagent};
-    for(const scope of new Set([this.activeScope,this.scope(c,c.setting.currency)])){
-      if(!scope?.startsWith(c.accountId+'-'))continue;
+    for(const scope of new Set([this.activeScope,this.scope(c,c.setting.currency),...this.ledger.scopes()])){
+      if(!scope)continue;
       const found=this.ledger.find(scope,{id:meta.id});
       if(found?.outcome==='failed'){this.ledger.revise(scope,meta.id,patch);this.queueNotice(scope,{...found,...patch});}
     }
@@ -510,7 +589,7 @@ export class WhaleService {
     const event = this.ledger.find(scope, { id });
     if (!event || event.noticePublished || !event.notify || this.closed) return;
     let config;
-    try { config = this.config.resolve(); } catch { return; }
+    try { config = this.sessionContext(); } catch { return; }
     if (config.accountId !== event.accountId) return;
     if (!['success','cancelled','failed'].includes(event.completionKind)) return;
     const seq = Number(readJson(this.lastFile, { seq: 0 }).seq || 0) + 1;
@@ -522,6 +601,7 @@ export class WhaleService {
     this.previewSelections.clear(); this.previewGeneration++;
     for (const item of this.noticeTimers.values()) clearTimeout(item.timer);
     this.noticeTimers.clear();
+    for (const waiting of this.childWaits) waiting.cancel();
     if (!this.jobs.size) return;
     let timer;
     await Promise.race([Promise.allSettled([...this.jobs]), new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })]);

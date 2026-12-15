@@ -5,20 +5,20 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先查看包内 README.md、docs/KNOWN-ISSUES-FIXIXED.md 与 CHANGELOG.md，并注明版本、发布标签及是否自行修改。当前 fixed 基线的内部版本为 0.4.1，构建标识为 auto-probe-fixed-20261005；codex-v0.4.0(fixed) 是上游历史发行标签，本仓库尚无独立发行。
+        请先查看包内 README.md、docs/KNOWN-ISSUES-0.4.1.md 与 CHANGELOG.md，并注明版本、发布标签及是否自行修改。当前待测试包为 Codex-v0.4.1，内部版本为 0.4.1，构建标识为 release-candidate-041-20261215，拟用标签 codex-v0.4.1；是否已发布以 GitHub Releases 的实际状态为准。
         请勿提交 API 密钥、认证文件、完整聊天日志或未脱敏的账户截图。
   - type: textarea
     id: environment
     attributes:
       label: 环境
-      description: 插件、Windows/macOS、Codex、Node.js 版本，显示器数量与缩放，以及全新安装或升级。
+      description: 插件构建标识、Windows/macOS/Linux、Codex、Node.js 版本，显示器数量与缩放，以及全新安装或升级。
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
       label: 复现步骤
-      description: 说明最小化、还原、保存/取消或任务取消等操作顺序及发生频率。
+      description: 说明最小化、还原、保存/取消或任务取消等操作顺序及发生频率；消费提示问题请说明普通/Ultra、是否有子代理和主轮是否已经结束。
     validations:
       required: true
   - type: textarea

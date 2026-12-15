@@ -1,13 +1,13 @@
 (() => {
   'use strict';
   function init() {
-    const menu=document.querySelector('.dshwv-menu'), account=window.WhaleAccountView;
-    if(!menu||!account||!window.WhaleLegacyUsage)return;
+    const menu=document.querySelector('.dshwv-menu'), account=window.WhaleAccountView,subscription=window.WhaleSubscriptionView;
+    if(!menu||!account||!subscription||!window.WhaleLegacyUsage)return;
     const settings=menu.querySelector('.dshwv-menuview'),usageArea=menu.querySelector('.dshwv-usage-area'),header=menu.querySelector('.whale-account-menu');
     if(!settings||!usageArea||!header)return;
     const originalControls=[...settings.querySelectorAll('button,input,select,textarea')];
     menu.classList.add('whale-dashboard');header.querySelector('strong').textContent='小鲸鱼';
-    let page='overview',generation=0,balance=null,insights=null,lastNotice=null;
+    let page='overview',generation=0,balance=null,lastNotice=null;
     const el=(parent,tag,value,cls)=>{const e=document.createElement(tag);if(value)e.textContent=value;if(cls)e.className=cls;parent.append(e);return e;};
     const nav=el(menu,'nav','','whale-dashboard-tabs');nav.setAttribute('role','tablist');nav.setAttribute('aria-label','小鲸鱼页面');header.after(nav);
     const scroll=el(menu,'div','','whale-dashboard-scroll');
@@ -45,18 +45,19 @@
     function render(){
       overviewData.replaceChildren();tokenUsage.replaceChildren();
       if(account.mode==='subscription'){
-        const sub=insights?.subscription||{},grid=el(overviewData,'div','','whale-quota-grid');
-        for(const [minutes,label] of [[300,'5 小时额度'],[10080,'每周额度']]){
-          const w=(sub.windows||[]).find(w=>w.windowDurationMins===minutes),box=el(grid,'section','','whale-quota-box');
-          el(box,'span',label);el(box,'strong',w&&finite(w.usedPercent)?'剩余 '+Math.max(0,100-w.usedPercent).toFixed(1)+'%':'未观测');
-          if(w&&finite(w.usedPercent)){const progress=el(box,'progress');progress.max=100;progress.value=Math.max(0,100-w.usedPercent);progress.setAttribute('aria-label',label+'剩余');}
-          el(box,'small',w?'重置：'+date(w.resetsAt):'等待官方额度快照');if(w?.stale)el(box,'small','快照已过期，请刷新');
+        const sub=subscription.snapshot(),grid=el(overviewData,'div','','whale-quota-grid');
+        for(const w of sub.windows){
+          const box=el(grid,'section','','whale-quota-box');
+          el(box,'span',w.label);el(box,'strong','剩余 '+w.remainingText);
+          if(w.remainingPercent!==null){const progress=el(box,'progress');progress.max=100;progress.value=w.remainingPercent;progress.setAttribute('aria-label',w.label+'剩余');}
+          el(box,'small','重置：'+w.resetText);if(w.statusText)el(box,'small',w.statusText);
+          if(w.observedAt)el(box,'small','观测：'+date(w.observedAt));
         }
-        if(!sub.available)el(overviewData,'p',sub.reason||'正在读取订阅额度…','whale-dashboard-note');
+        if(sub.status!=='ready'||sub.scanLimited||sub.windows.some(w=>w.stale))el(overviewData,'p',sub.reason,'whale-dashboard-note');
         metric(overviewData,'本轮已观测消耗',token(lastNotice?.tokens));
         el(overviewData,'p','额度来自官方快照；token 来自本机记录，两者分别统计。','whale-dashboard-note');
         el(tokenUsage,'h3','本机 token 用量');
-        const totals=sub.tokens||insights?.tokens||{};
+        const totals=sub.tokens;
         metric(tokenUsage,'滚动 5 小时',token(totals.last5Hours));metric(tokenUsage,'近 7 天',token(totals.total));
         for(const [key,label] of [['input','输入'],['output','输出'],['cachedInput','缓存输入'],['reasoningOutput','推理输出']])metric(tokenUsage,label,token(totals[key]));
         el(tokenUsage,'p','缓存与推理可能是输入、输出的子集，请勿重复相加。其他设备不计入本机记录。','whale-dashboard-note');
@@ -77,10 +78,14 @@
     async function refresh(manual=false){
       const own=++generation,mode=account.mode;refreshButton.disabled=true;
       try{
-        const response=await fetch(mode==='subscription'?'/api/insights':'/dsh-whale/balance.json'+(manual?'?refresh=1':''),{cache:'no-store'});
+        if(mode==='subscription'){
+          const result=await subscription.refresh({force:manual});
+          if(own===generation&&account.mode===mode){render();if(manual)window.whaleToast?.(subscription.refreshMessage(result));}return;
+        }
+        const response=await fetch('/dsh-whale/balance.json'+(manual?'?refresh=1':''),{cache:'no-store'});
         if(!response.ok)throw Error('刷新失败');const data=await response.json();
         if(own!==generation||account.mode!==mode)return;
-        if(mode==='subscription')insights=data;else balance=data;render();
+        balance=data;render();
       }catch{if(own===generation){if(mode==='api')balance={ok:false};render();}}
       finally{if(own===generation)refreshButton.disabled=false;}
     }
@@ -98,6 +103,7 @@
       if(open){select(page);refresh();}else{window.WhaleLegacyUsage.stop();generation++;refreshButton.disabled=false;}
     }).observe(menu,{attributes:true,attributeFilter:['class']});
     window.addEventListener('whale-account-view',()=>{generation++;lastNotice=null;select(page);if(wasOpen)refresh();});
+    subscription.onChange(()=>{if(account.mode==='subscription')render();});
     window.addEventListener('whale-turn-notice',event=>{lastNotice=event.detail;render();});
     window.addEventListener('whale-balance',event=>{balance=event.detail;if(account.mode==='api')render();});
     window.WhaleMoney.onChange(()=>{if(account.mode==='api')render();});

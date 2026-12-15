@@ -8,6 +8,7 @@ for (const eventName of ['click', 'auxclick']) document.addEventListener(eventNa
 }, true);
 contextBridge.exposeInMainWorld('whaleDesktop', {
   platform: process.platform,
+  supportsWindowShape: process.platform === 'win32' || process.platform === 'linux',
   ready: () => ipcRenderer.send('whale-ready'),
   keyboardFocus: value => ipcRenderer.send('whale-keyboard-focus', !!value),
   interactive: value => ipcRenderer.send('whale-interactive', !!value),
@@ -15,6 +16,8 @@ contextBridge.exposeInMainWorld('whaleDesktop', {
   onCursor: callback => ipcRenderer.on('whale-cursor', (_event, point) => callback(point)),
   save: values => ipcRenderer.send('whale-save-storage', values),
   command: command => ipcRenderer.invoke('whale-command', command),
+  getHotkeys: () => ipcRenderer.invoke('whale-hotkey-get'),
+  saveHotkeys: config => ipcRenderer.invoke('whale-hotkey-save', config),
   openExternal: value => {
     if (!trustedClickAt || Date.now() - trustedClickAt > 1000 || !navigator.userActivation.isActive || typeof value !== 'string') return Promise.resolve(false);
     trustedClickAt = 0;

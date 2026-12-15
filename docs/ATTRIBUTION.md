@@ -12,6 +12,8 @@ Codex 适配版 © 2026 Yang-huai406。
 
 macOS 兼容：[PR #128](https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/pull/128)，贡献者 [1llysviel](https://github.com/1llysviel)。后续维护必须保留该链接、署名和平台兼容代码。
 
+订阅刷新方案：[PR #19](https://github.com/Yang-huai406/Codex-Whale-Public/pull/19)，贡献者 [DenseFLoe](https://github.com/DenseFLoe)。本地 `fixed-rebuild-20261010` 适配后端强制刷新和快照状态提示，并补充并发刷新、共享状态和长日志额度扫描；没有整体采用该 PR 的旧界面。PR #17 和 #18 本轮未采用。
+
 - [许可证](../LICENSE)
 - [第三方声明](../THIRD_PARTY_NOTICES.md)
 - [上游历史 README](UPSTREAM-README.md)：仅用于来源记录，旧 DSH 安装与计费口径不适用于当前插件。

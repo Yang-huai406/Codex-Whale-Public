@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { observeAccountDebit, issueAccountNotice, acknowledgeAccountNotices } from './account-notices.mjs';
+import { observeAccountDebit, issueAccountNotice, acknowledgeAccountNotices, retireAccountNotices } from './account-notices.mjs';
 import { decimalAdd, decimalSum } from './money-precision.mjs';
 import path from 'node:path';
 import { readJson, writeJson, dayKey } from './paths.mjs';
@@ -7,7 +7,7 @@ import { readJson, writeJson, dayKey } from './paths.mjs';
 const initialLedger = () => ({ version: 1, date: '', observed: 0, firstObservation: null, lastObservation: null, history: {}, events: [] });
 
 export class UsageLedger {
-  constructor(dataDir) { this.dataDir = dataDir; }
+  constructor(dataDir, { noticePolicy = 'account' } = {}) { this.dataDir = dataDir; this.noticePolicy = noticePolicy; }
   file(scope) {
     if (!/^[a-f0-9]{24}-[A-Z]{3}$/.test(scope)) throw new Error('记账账户标识无效');
     return path.join(this.dataDir, 'ledgers', scope + '.json');
@@ -18,6 +18,12 @@ export class UsageLedger {
   }
   load(scope) { return readJson(this.file(scope), initialLedger()); }
   save(scope, ledger) { writeJson(this.file(scope), ledger); }
+  retireNotices(scope = null) {
+    for (const target of scope ? [scope] : this.scopes()) {
+      const led = this.load(target);
+      if (retireAccountNotices(led)) this.save(target, led);
+    }
+  }
   rollover(led, now) {
     const today = dayKey(now);
     if (led.date !== today) {
@@ -47,7 +53,8 @@ export class UsageLedger {
       else if (used === null && last.used === null && balance !== null && last.balance !== null) delta = last.balance >= balance ? decimalAdd(last.balance, balance, true) : '0';
     }
     observeAccountDebit(led, { delta, meterKey, mode: used !== null ? 'used' : balance !== null ? 'balance' : 'unavailable',
-      at: now, intervalStart: last?.at ?? now, concurrentCount: sample.concurrentCount });
+      at: now, intervalStart: last?.at ?? now, concurrentCount: sample.concurrentCount,
+      automatic: this.noticePolicy !== 'root-turn' });
     led.observedExact = decimalAdd(Number(led.observedExact) === led.observed ? led.observedExact : led.observed, delta);
     led.observed = Number(led.observedExact);
     led.firstObservation ||= now;
@@ -57,6 +64,7 @@ export class UsageLedger {
     this.save(scope, led); return led;
   }
   accountNotice(scope, meterKey) {
+    if (this.noticePolicy === 'root-turn') { this.retireNotices(scope); return null; }
     const led = this.load(scope), result = issueAccountNotice(led, scope, meterKey);
     if (result.changed) this.save(scope, led);
     return result.notice;

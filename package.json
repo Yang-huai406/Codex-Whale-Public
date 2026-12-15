@@ -1,7 +1,7 @@
 {
   "name": "api-balance-whale",
   "version": "0.4.1",
-  "description": "Codex API balance and subscription usage companion for Windows and macOS",
+  "description": "Codex balance and subscription companion for Windows/macOS, with Linux X11 preview",
   "type": "module",
   "private": true,
   "license": "MIT",
@@ -14,9 +14,18 @@
     "test": "node --test tests/*.test.mjs",
     "install:mac": "node scripts/install-macos.mjs",
     "uninstall:mac": "node scripts/uninstall-macos.mjs",
-    "probe:mac": "node scripts/probe-macos.mjs"
+    "probe:mac": "node scripts/probe-macos.mjs",
+    "install:linux": "node scripts/install-linux.mjs",
+    "uninstall:linux": "node scripts/uninstall-linux.mjs",
+    "probe:linux": "node scripts/probe-linux.mjs"
   },
-  "codexBuild": "surface-audio-fix-20261007",
-  "distributionName": "Codex-v0.4(fixixed)",
-  "releaseTag": "codex-v0.4.0(fixixed)"
+  "codexBuild": "release-candidate-041-20261215",
+  "distributionName": "Codex-v0.4.1",
+  "releaseTag": "codex-v0.4.1",
+  "sourceBaseTag": "codex-v0.4.0(fixed)",
+  "sourceBaseCommit": "e1872a31010735085bc3c82bee15656844e2b30e",
+  "stableBaseBuild": "linux-shared-preview-20261214",
+  "stableBaseCommit": "a85b9961e66031d2e735a9023786231657379459",
+  "functionalBaseBuild": "turn-end-preview-20261215",
+  "functionalBaseCommit": "168e2beb9132b60fb2631ad108dda7c666df5355"
 }

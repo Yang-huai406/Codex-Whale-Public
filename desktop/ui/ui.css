@@ -130,3 +130,5 @@ html.desktop .whale-quota-box:nth-child(2) progress::-webkit-progress-value{back
 #connection-settings button:disabled{opacity:.5;cursor:wait}
 #connection-settings .check:has(input:disabled){color:#8a93a4}
 .whale-connection-source{font-size:11px;color:#78859b;line-height:1.5;margin:0 0 8px;overflow-wrap:anywhere}
+html.desktop .dshwv-qedit-row>label{margin:0;white-space:nowrap;flex-shrink:0}
+html.desktop .dshwv-qedit input[type=checkbox]{width:14px;height:14px;flex:0 0 14px;margin:0;padding:0}

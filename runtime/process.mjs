@@ -4,11 +4,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DATA_HOME, readJson, writeJson } from './paths.mjs';
 import { bridgeRequest } from './bridge.mjs';
+import { startLinux, linuxStatus, stopLinux, restartLinux } from './linux-service.mjs';
 
 export async function runningService(dataDir = DATA_HOME) {
   try { const status = await bridgeRequest('/api/status', { dataDir, timeoutMs: 1500 }); return status.ok ? status : null; } catch { return null; }
 }
 export async function startSupervisor(dataDir = DATA_HOME) {
+  if (process.platform === 'linux') { await startLinux(dataDir); return; }
   const config = readJson(path.join(dataDir, 'follow-config.json'), {});
   if (process.platform === 'darwin') {
     if (config.platform !== 'darwin' || !['follow-codex', 'standalone'].includes(config.mode) || config.enabled !== true || !config.label) {
@@ -41,6 +43,7 @@ export async function ensureService({ dataDir = DATA_HOME } = {}) {
 export async function serviceRequest(route, options = {}) { return bridgeRequest(route, options); }
 export async function launchDesktop({ dataDir = DATA_HOME, mode = null } = {}) {
   if (mode != null && !['standalone', 'follow-codex'].includes(mode)) throw new Error('Invalid desktop mode');
+  if (process.platform === 'linux' && mode === 'follow-codex') throw new Error('Linux preview supports standalone desktop mode only. Use desktop.');
   if (mode) { const file = path.join(dataDir, 'follow-config.json'); writeJson(file, { ...readJson(file, {}), mode }); }
   await ensureService({ dataDir });
   if (mode) await bridgeRequest('/api/desktop-mode', { method: 'POST', body: { mode }, dataDir });
@@ -48,8 +51,18 @@ export async function launchDesktop({ dataDir = DATA_HOME, mode = null } = {}) {
 }
 export function supervisorStatus(dataDir = DATA_HOME) {
   const config = readJson(path.join(dataDir, 'follow-config.json'), {});
-  const installed = process.platform === 'darwin'
+  const installed = process.platform === 'linux' ? config.platform === 'linux' && config.enabled === true && config.mode === 'standalone' && !!config.installId : process.platform === 'darwin'
     ? config.platform === 'darwin' && config.enabled === true && !!config.label
     : config.taskName === 'Codex API Balance Whale';
   return { installed, ...readJson(path.join(dataDir, 'supervisor-state.json'), {}) };
+}
+export async function desktopStatus(dataDir = DATA_HOME) { return process.platform === 'linux' ? linuxStatus(dataDir) : bridgeRequest('/api/status', { dataDir }); }
+export async function stopDesktop(dataDir = DATA_HOME) {
+  if (process.platform === 'linux') return stopLinux(dataDir);
+  const running = await runningService(dataDir);
+  return running ? bridgeRequest('/api/stop', { method: 'POST', body: {}, dataDir }) : { ok: true, stopped: true };
+}
+export async function restartDesktop(dataDir = DATA_HOME) {
+  if (process.platform === 'linux') return restartLinux(dataDir);
+  throw new Error('restart is currently supported by the Linux standalone launcher.');
 }

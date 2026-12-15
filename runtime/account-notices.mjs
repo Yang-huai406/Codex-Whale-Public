@@ -4,16 +4,32 @@ import { decimalAdd } from './money-precision.mjs';
 export const accountNoticeScope = (scope, meterKey) => createHash('sha256').update(scope + ':' + (meterKey || '')).digest('hex');
 const positive = value => Number(value) > 0;
 
+// Root-turn notifications replace this legacy polling outbox. Retiring it
+// preserves the meter and acknowledges already-issued batches, without leaving
+// a historical aggregate that could burst into view after an upgrade/rollback.
+export function retireAccountNotices(ledger) {
+  const state = ledger.accountNotices;
+  if (!state) return false;
+  if (state.policy === 'root-turn' && !state.pending && !state.issued) return false;
+  state.policy = 'root-turn';
+  state.acknowledgedSequence = Math.max(state.acknowledgedSequence || 0, state.sequence || 0);
+  state.pending = null; state.issued = null;
+  return true;
+}
+
 // Lives inside the ledger: debit observation and its outbox are committed by
 // one atomic write. The queue is one immutable issued batch plus one aggregate.
-export function observeAccountDebit(ledger, { delta, meterKey, mode, at, intervalStart, concurrentCount = 0 }) {
+export function observeAccountDebit(ledger, { delta, meterKey, mode, at, intervalStart, concurrentCount = 0, automatic = true }) {
   let state = ledger.accountNotices;
+  const retired = !automatic || state?.policy === 'root-turn';
   if (!state || state.version !== 1 || state.meterKey !== meterKey || state.mode !== mode) {
     // Upgrading an existing ledger must not present its historical balance gap
     // as newly observed spending. A different meter also needs a fresh baseline.
     ledger.accountNotices = { version: 1, meterKey, mode, epoch: randomUUID(), sequence: 0, acknowledgedSequence: 0, pending: null, issued: null };
+    if (retired) ledger.accountNotices.policy = 'root-turn';
     return;
   }
+  if (retired) { retireAccountNotices(ledger); return; }
   if (!positive(delta)) return;
   const count = Number.isSafeInteger(concurrentCount) && concurrentCount >= 0 ? concurrentCount : 0;
   const pending = state.pending;
@@ -24,7 +40,7 @@ export function observeAccountDebit(ledger, { delta, meterKey, mode, at, interva
 
 export function issueAccountNotice(ledger, scope, meterKey) {
   const state = ledger.accountNotices;
-  if (!state || state.meterKey !== meterKey) return { notice: null, changed: false };
+  if (!state || state.meterKey !== meterKey || state.policy === 'root-turn') return { notice: null, changed: false };
   let changed = false;
   if (!state.issued && state.pending && positive(state.pending.amountExact)) {
     state.sequence++;

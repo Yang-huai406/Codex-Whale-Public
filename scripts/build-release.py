@@ -24,9 +24,9 @@ output = args.output.resolve()
 allowed = {'.codex-plugin', '.github', 'assets', 'desktop', 'docs', 'lib', 'runtime', 'scripts', 'skills', 'tests', 'vendor'}
 root_files = {'.mcp.json', '.gitignore', '.gitattributes', 'package.json', 'package-lock.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md', 'RELEASE_NOTES.md', 'PROVENANCE.md', 'SECURITY.md'}
 blocked = {'node_modules', '.git', 'dist', 'qa', 'qa-output', 'backups', 'desktop-profile', 'desktop-runtime', '__pycache__', 'archive', 'packages'}
-private_names = {'auth.json', 'config.toml', 'api-settings.json', 'usage-settings.json', 'runtime.json', 'service.lock', 'installation.json', 'ui-state.json', 'follow-state.json', 'last-turn.json', 'turn-journal.json', 'follow-config.json', 'follow-install.json', 'desktop-enabled.json', 'desktop-shutdown.json', '.dshw-size.json', '.dshw-bubble.json', 'display-mode.json'}
+private_names = {'auth.json', 'config.toml', 'api-settings.json', 'usage-settings.json', 'runtime.json', 'service.lock', 'installation.json', 'ui-state.json', 'follow-state.json', 'last-turn.json', 'turn-journal.json', 'follow-config.json', 'follow-install.json', 'desktop-enabled.json', 'desktop-shutdown.json', '.dshw-size.json', '.dshw-bubble.json', '.dshw-bubble-subscription.json', '.dshw-bubble-shared.json', 'display-mode.json', 'linux-installation.json', 'linux-rollback-receipt.json'}
 private_ext = {'.log', '.jsonl', '.db', '.sqlite', '.sqlite3', '.pem', '.key', '.pfx', '.bak', '.tmp', '.mp4', '.exe', '.dll', '.zip', '.7z', '.rar', '.tar', '.gz'}
-text_ext = {'.json', '.js', '.mjs', '.cjs', '.md', '.ps1', '.cmd', '.command', '.swift', '.txt', '.html', '.css', '.cs', '.py', '.yml', '.yaml', '.ts', '.toml', '.ini'}
+text_ext = {'.json', '.js', '.mjs', '.cjs', '.md', '.ps1', '.cmd', '.command', '.sh', '.desktop', '.swift', '.txt', '.html', '.css', '.cs', '.py', '.yml', '.yaml', '.ts', '.toml', '.ini'}
 media_ext = {'.png', '.gif', '.mp3', '.wav'}
 patterns = [re.compile(r'[A-Z]:[/\\]+(?:Users[/\\]+[^/\\\s<>"\']+[/\\]|Codex_work(?:place)?(?:[/\\]|\b)|QQ[/\\]+downloads)', re.I),
             re.compile(r'/(?:Users|home)/[^/\s<>"\']+/', re.I),
@@ -129,7 +129,7 @@ for file in sorted(ROOT.rglob('*')):
     if rel.parts[0] == 'dist' or name.startswith('docs/images/'):
         continue
     assert not file.is_symlink(), 'Unexpected symlink: ' + name
-    assert rel.parts[0] in allowed or name in root_files or len(rel.parts) == 1 and file.suffix in {'.cmd', '.command'}, 'Unexpected file: ' + name
+    assert rel.parts[0] in allowed or name in root_files or len(rel.parts) == 1 and file.suffix in {'.cmd', '.command', '.sh', '.desktop'}, 'Unexpected file: ' + name
     assert file.name not in private_names and not file.name.startswith('.env') and file.suffix.lower() not in private_ext, 'Private or binary file: ' + name
     assert file.suffix.lower() in text_ext | media_ext or file.name in {'.gitattributes', '.gitignore', 'LICENSE', 'NOTICE'}, 'Unexpected file type: ' + name
     assert 'rollback-target' not in file.name and not file.name.endswith('-installation.json'), 'Private receipt: ' + name
@@ -165,7 +165,7 @@ if args.release_tag:
     assert re.fullmatch(r'codex-v\d+\.\d+\.\d+(?:\([a-z0-9.-]+\))?', expected_tag), 'Invalid Codex release tag'
     assert args.release_tag == expected_tag, 'Codex release tag/version mismatch'
 assert manifest['author']['name'] == 'Yang-huai406'
-for name in ['vendor/smol-toml/dist/index.js', 'desktop/ui/dashboard.js', 'desktop/ui/shape.js', 'desktop/macos/window-probe.swift', 'scripts/install-package.ps1', 'scripts/install-macos.mjs']:
+for name in ['vendor/smol-toml/dist/index.js', 'desktop/ui/dashboard.js', 'desktop/ui/shape.js', 'desktop/macos/window-probe.swift', 'scripts/install-package.ps1', 'scripts/install-macos.mjs', 'scripts/install-linux.mjs', 'scripts/probe-linux.mjs', 'scripts/uninstall-linux.mjs', 'scripts/rollback-linux.mjs', 'desktop/linux/supervisor.mjs', 'lib/bubble-config.mjs', 'lib/bubble-defaults.mjs']:
     assert name in files, 'Missing runtime dependency: ' + name
 assert b'pull/128' in files['README.md']
 links = 0
@@ -187,7 +187,7 @@ def archive(name, selected):
         for relative, data in selected.items():
             info = zipfile.ZipInfo('api-balance-whale/' + relative, (2026, 10, 5, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED; info.create_system = 3
-            info.external_attr = (0o100755 if relative.endswith('.command') else 0o100644) << 16
+            info.external_attr = (0o100755 if relative.endswith(('.command', '.sh')) else 0o100644) << 16
             z.writestr(info, data)
     with zipfile.ZipFile(destination) as z:
         assert z.testzip() is None
@@ -203,7 +203,7 @@ report = {'displayVersion': distribution.removeprefix('Codex-') if distribution.
           'publishedFieldScope': 'Local build time only; this script never publishes. Consult the GitHub Release for current publication status.',
           'distributionName': distribution,
           'lineEndings': 'LF for source and Mac launchers; CRLF for Windows .cmd/.ps1; UTF-8 BOM for Windows PowerShell',
-          'releaseTag': args.release_tag, 'offlineInstaller': False, 'macOS': 'static-checks-no-hardware-acceptance', 'subscriptionLiveAccount': 'unverified',
+          'releaseTag': args.release_tag, 'offlineInstaller': False, 'macOS': 'static-checks-no-hardware-acceptance', 'linux': 'X11-preview-no-native-desktop-acceptance', 'subscriptionLiveAccount': 'unverified',
           'macOSPR': 'https://github.com/MeteorNOX/DeepSeek-Balance-Whale-Widget/pull/128',
           'privacyScan': 'passed-public-files-only', 'archiveIntegrity': 'passed', 'localLinksChecked': links,
           'excluded': ['user data and credentials', 'private installation receipts', 'logs and test output', 'chat screenshots and recordings', 'legacy docs/images', 'git history and runtime caches'],

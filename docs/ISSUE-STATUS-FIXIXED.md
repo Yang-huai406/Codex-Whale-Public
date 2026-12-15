@@ -1,5 +1,7 @@
 # Codex-v0.4(fixixed)：Issue 与反馈状态
 
+> 本文件记录历史 fixixed 发行。本地 `fixed-rebuild-20261010` 的移动闪隐、#15、#20、刷新和音效后续处理见 [重建问题表](FIXED-REBUILD-20261010.md)，不回填为历史发行已经修复。
+
 **本版发行说明。** 包名为 `Codex-v0.4(fixixed)`，发行标签为 `codex-v0.4.0(fixixed)`；`fixixed` 是本次约定拼写。内部版本仍为 `0.4.1`，构建为 `surface-audio-fix-20261007`。
 
 当前公开项目为 [Yang-huai406/Codex-Whale-Public](https://github.com/Yang-huai406/Codex-Whale-Public)，本次发行以其 `main` 分支为目标。[Yang-huai406](https://github.com/Yang-huai406) 是新独立仓库所有者和维护者。项目于 2026-10-05 完成公开迁移，已有 fixed 发行随之迁移。
@@ -88,3 +90,7 @@ DSH 网页注入、市场安装、`allowCustomHost` 控件与主输入框 DOM �
 此前 fixed 的 482 项自动测试、9 项隐私门禁及 Electron 6 组流程/7 个布局样本/8 张截图属于历史证据；更早的 341 项、120 次边缘连击、18 次透明区对照和 52 个布局场景也不冒充本次重跑，不叠加计数。成品的隐私、哈希、文件范围和解压预检以本次随包报告为准。
 
 当前发行目标为新公开仓库 main，使用独立新标签及Release，保留已有历史发行和上游仓库状态。安装与回滚见 [README](../README.md)，修复边界见 [已知问题](KNOWN-ISSUES-FIXIXED.md)。
+
+## 后续本地修复
+
+新仓库 #13 / #14 及用户补充的订阅单轮用量提示见 [本地修复表](ISSUES-13-14-20261009.md)，构建 subscription-audio-20261009，尚未发布。

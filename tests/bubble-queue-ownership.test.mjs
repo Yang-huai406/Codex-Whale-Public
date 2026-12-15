@@ -22,7 +22,7 @@ function harness() {
     bubbleScene: null, bubbleShown: false, bubbleSceneEpoch: 0, bubbleTtlTimer: null,
     costBubbleActive: false, bubbleRandomActive: false, bubbleRandomLines: null,
     whaleSysItem: null, whaleSysQueue: [], whaleSysTimer: null, turnCostCloseMs: 5000, USAGE_ALERT_TTL: 6500,
-    bubbleRoundOn: false, bubbleSeqIdx: 0, bubbleBuilding: false,
+    bubbleRoundOn: false, bubbleSeqIdx: 0, bubbleBuilding: false, bubbleClickRevision: 0,
     bindBubbleParts() {}, menuBox: {}, WhaleMoney: { applyLatestQuote() {}, refreshBindings() {} }, WhaleRendering: { presentFor() {} },
     bubbleRenderCost(amount) { rendered.push(amount); }, bubbleRenderModules(mods) { rendered.push(mods); },
     bubbleFrames: { front: {}, cancel() {}, close() {}, open(build, ready) {
@@ -32,7 +32,7 @@ function harness() {
   };
   vm.createContext(box);
   vm.runInContext(['bubbleClearAll', 'bubbleCloseVisual', 'sceneOpen', 'armBubbleDeadline', 'bubbleAutoClose',
-    'hideBubble', 'hideCostBubble', 'hideUsageAlertBubble', 'whaleSysPush', 'whaleSysTick', 'whaleSysOpenItem',
+    'hideBubble', 'hideCostBubble', 'hideUsageAlertBubble', 'whaleSysPush', 'whaleSysTick', 'whaleSysOpenNext', 'whaleSysOpenItem',
     'whaleSysDone', 'whaleSysSwapNext'].map(productionFunction).join('\n'), box);
   const enqueue = amount => { box.whaleSysPush({ kind: 'cost', amount, rank: 3 }); box.whaleSysTick(); };
   return { box, renders, rendered, timers, enqueue, now(v) { clock = v; } };
@@ -129,6 +129,18 @@ test('replacing two pending scenes rolls back to a committed frame, never to an 
   assert.equal(h.box.bubbleScene, committed); assert.equal(h.box.bubbleScene.pending, false);
 });
 
+test('opening an editor during notification rendering defers the item without confirming or losing it', async () => {
+  const h = harness(); let editing = false, shown = 0, discarded = 0;
+  const item = { kind: 'subscription-turn', mods: [{ type: 'text', text: '本轮已观测用量' }], rank: 3,
+    isValid: () => true, canShow: () => !editing, onShown: () => shown++, onDiscard: () => discarded++ };
+  h.box.whaleSysPush(item); h.box.whaleSysTick(); assert.equal(h.renders.length, 1);
+  editing = true; h.renders[0].resolve(true); await flush();
+  assert.equal(shown, 0); assert.equal(discarded, 0); assert.equal(h.box.bubbleShown, false); assert.equal(h.box.whaleSysQueue[0], item);
+  h.box.whaleSysTick(); assert.equal(h.renders.length, 1); assert.equal(h.box.whaleSysQueue.length, 1);
+  editing = false; h.box.whaleSysTick(); h.renders[1].resolve(true); await flush();
+  assert.equal(shown, 1); assert.equal(discarded, 0); assert.equal(h.box.whaleSysQueue.length, 0);
+});
+
 test('ordinary and choice names survive editor, save and runtime conversions without aliasing modules', () => {
   const data = { items: [
     { kind: 'normal', name: '余额屏' },
@@ -137,7 +149,7 @@ test('ordinary and choice names survive editor, save and runtime conversions wit
       { w: 3, item: { kind: 'random', name: '乙屏' } },
     ] },
   ], lib: [] };
-  const box = { bubbleCfg: data, bubbleEditItems: [], bubbleLib: [], bubbleMask: { style: {} },
+  const box = { bubbleCfg: data, bubbleEditItems: [], bubbleLib: [], bubbleMask: { style: {} }, bubbleTitle:{}, bubbleEditorSession:{mode:'api'}, accountMode:()=> 'api', bubbleEditorCurrent:session=>session===box.bubbleEditorSession,
     closeRolePanel() {}, closeAudioGroupPanel() {}, renderBubbleEditor() {}, bubbleDefaultQueue: () => [],
     bubbleDefaultSecondModules: () => [{ type: 'random', lines: ['原文'] }], bubbleDefaultModules: () => [{ type: 'balance' }],
     bubbleRowsCanon() {}, bubbleSeq: [] };
@@ -145,7 +157,7 @@ test('ordinary and choice names survive editor, save and runtime conversions wit
   vm.runInContext(['bubbleNamedItem', 'bubbleIsChoice', 'bubbleChoiceOptions', 'bubbleChoiceWeight',
     'bubbleSingleFromItem', 'bubbleStepToBubble', 'buildBubbleEditor', 'bubbleStepToSaved', 'applyBubbleCfgSeq']
     .map(productionFunction).join('\n'), box);
-  box.buildBubbleEditor();
+  box.buildBubbleEditor(box.bubbleEditorSession,data);
   const saved = box.bubbleEditItems.map(box.bubbleStepToSaved);
   assert.equal(saved[0].name, '余额屏'); assert.equal(saved[1].name, '随机两屏');
   assert.equal(saved[1].options[0].name, '选项甲');

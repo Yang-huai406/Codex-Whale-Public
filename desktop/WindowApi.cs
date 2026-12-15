@@ -12,6 +12,8 @@ using System.Threading;
 public static class WhaleWindows {
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
     [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
     public static bool HasConsole() { return GetConsoleWindow() != IntPtr.Zero; }
     public static void DetachConsole() { FreeConsole(); }
     delegate bool EnumProc(IntPtr h, IntPtr p);
@@ -56,6 +58,10 @@ public static class WhaleWindows {
     static bool CodexImage(string p) { return p.IndexOf(@"\WindowsApps\OpenAI.Codex_", StringComparison.OrdinalIgnoreCase) >= 0 && (p.EndsWith(@"\app\ChatGPT.exe", StringComparison.OrdinalIgnoreCase) || p.EndsWith(@"\app\Codex.exe", StringComparison.OrdinalIgnoreCase)); }
     static int[] Roots() {
         var parents = new Dictionary<int, int>(); var candidates = new HashSet<int>();
+        // Query the current session once per discovery pass. Process.SessionId
+        // refreshes managed process metadata and repeated reads are costly here.
+        uint currentSession;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), out currentSession)) return new int[0];
         var snapshot = CreateToolhelp32Snapshot(2, 0);
         if (snapshot == new IntPtr(-1)) return new int[0];
         try {
@@ -64,7 +70,8 @@ public static class WhaleWindows {
                 if (string.Equals(entry.Name, "ChatGPT.exe", StringComparison.OrdinalIgnoreCase) || string.Equals(entry.Name, "Codex.exe", StringComparison.OrdinalIgnoreCase)) {
                     int pid = (int)entry.Id;
                     if (!CodexImage(Image(pid))) continue;
-                    try { using (var process = Process.GetProcessById(pid)) { if (process.SessionId != Process.GetCurrentProcess().SessionId) continue; } } catch { continue; }
+                    uint candidateSession;
+                    if (!ProcessIdToSessionId(entry.Id, out candidateSession) || candidateSession != currentSession) continue;
                     candidates.Add(pid); parents[pid] = (int)entry.Parent;
                 }
             } while (Process32NextW(snapshot, ref entry));

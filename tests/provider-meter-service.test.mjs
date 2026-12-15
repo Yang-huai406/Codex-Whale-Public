@@ -42,7 +42,7 @@ test('actual adapter identity changes start a baseline and do not create the fal
   assert.equal((await service.getBalance({ force: true })).todayUsage, 0);
   assert.deepEqual(service.accountNotices().notices, []);
   used = 501; assert.equal((await service.getBalance({ force: true })).todayUsage, 1);
-  assert.equal(service.accountNotices().notices[0].amount, 1);
+  assert.deepEqual(service.accountNotices().notices, []);
 });
 
 test('new verified meter does not subtract old unversioned observations or alter old totals', async t => {
@@ -74,20 +74,20 @@ test('turn intervals cannot cross actual adapter identities', async t => {
   assert.equal(service.usageRecords().today.total, 0);
 });
 
-test('confirmed notices restore their actual meter after restart without another HTTP query', async t => {
+test('confirmed meter restores after restart without polling notification replay or another HTTP query', async t => {
   let used = 0;
   const { make } = fixture(t, { provider: { balance: async c => sample(c, used) } });
   const first = make(); await first.getBalance({ force: true }); used = .25; await first.getBalance({ force: true });
-  const notice = first.accountNotices().notices[0]; await first.close();
-  const second = make(); assert.equal(second.accountNotices().notices[0].id, notice.id);
-  second.ackAccountNotices([notice.id]); assert.deepEqual(second.accountNotices().notices, []);
+  const meter = first.accountNoticeContext().meterKey; await first.close();
+  const second = make(); assert.equal(second.accountNoticeContext().meterKey, meter);
+  assert.deepEqual(second.accountNotices().notices, []);
 });
 
 test('unconfirmed readings cannot write, issue old notices or accept their acknowledgments', async t => {
   let used = 0, confirmed = true;
   const { make } = fixture(t, { provider: { balance: async c => sample(c, used, 'a'.repeat(64), { canObserve: confirmed, balanceStatus: confirmed ? 'finite' : 'unconfirmed' }) } });
   const service = make(); await service.getBalance({ force: true }); used = .25; await service.getBalance({ force: true });
-  const notice = service.accountNotices().notices[0];
+  const notice = { id: 'account-00000000-0000-4000-8000-000000000000:1' };
   const file = service.ledger.file(service.activeScope), before = fs.readFileSync(file);
   confirmed = false; used = 500; await service.getBalance({ force: true });
   assert.deepEqual(fs.readFileSync(file), before); assert.deepEqual(service.accountNotices().notices, []);

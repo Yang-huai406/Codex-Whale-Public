@@ -3,8 +3,11 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
+import { scanQuotaFiles, sessionObservationContext } from './insights-core.mjs';
 
 const count = v => Number.isSafeInteger(v) && v >= 0 ? v : 0;
+const validUsage = (value, maximum = null) => value && typeof value === 'object' && !Array.isArray(value) &&
+  ['input_tokens', 'output_tokens'].every(k => Number.isSafeInteger(value[k]) && value[k] >= 0 && (!maximum || value[k] <= maximum[k]));
 const ALIAS_CONFLICT = Symbol('conflicting aliases');
 function alias(value, names) {
   const present=names.filter(name=>Object.hasOwn(value,name) && value[name] !== undefined);
@@ -64,16 +67,19 @@ export function mergeQuotaWindows(previous, incoming, now) {
 
 // Only counters and quota snapshots survive this parser; no messages or titles do.
 export class InsightAccumulator {
-  constructor(now, {quotaAfterMs=0}={}) { this.now=now; this.quotaAfterMs=quotaAfterMs; this.id=null; this.last=null; this.skip=0; this.created=0; this.forked=false; this.events=[]; this.quota=null; this.partial=false; }
+  constructor(now, {quotaAfterMs=0}={}) { this.now=now; this.quotaAfterMs=quotaAfterMs; this.id=null; this.last=null; this.skip=0; this.created=0; this.forked=false; this.contextValid=true; this.events=[]; this.quota=null; this.partial=false; }
   accept(d) {
     if (this.skip > 0) { this.skip--; return; }
     const p=d?.payload;
-    if (!p) return;
-    if (d.type === 'session_meta') {
+    if (d?.type === 'session_meta') {
       if (this.id !== null) return;
-      this.id=typeof p.id==='string' ? p.id : typeof p.session_id==='string' ? p.session_id : '';
-      this.skip=count(p.subagent_history_start_ordinal); this.created=Date.parse(p.timestamp)||0; this.forked=!!p.forked_from_id; return;
+      this.id=typeof p?.id==='string' ? p.id : typeof p?.session_id==='string' ? p.session_id : '';
+      const context=sessionObservationContext(p);
+      this.skip=context.skip; this.created=context.created; this.forked=context.forked; this.contextValid=context.valid;
+      if(!this.contextValid)this.partial=true;
+      return;
     }
+    if(!p||!this.contextValid)return;
     if (d.type !== 'event_msg' || p.type !== 'token_count') return;
     const at=Date.parse(d.timestamp);
     if (!Number.isFinite(at) || at > this.now+60000 || this.forked && at < this.created) return;
@@ -85,43 +91,50 @@ export class InsightAccumulator {
     const raw=p.info?.total_token_usage;
     if (!raw) return;
     const keys=['input_tokens','output_tokens','cached_input_tokens','reasoning_output_tokens'];
+    if(!validUsage(raw)){this.partial=true;return;}
     const next=Object.fromEntries(keys.map(k=>[k,count(raw[k])]));
     const reset=this.last && (next.input_tokens<this.last.input_tokens || next.output_tokens<this.last.output_tokens);
-    if ((!this.last || reset) && !p.info.last_token_usage && at>=this.now-7*86400000) this.partial=true;
-    const delta = this.last && !reset ? Object.fromEntries(keys.map(k=>[k,Math.max(0,next[k]-this.last[k])])) : Object.fromEntries(keys.map(k=>[k,count(p.info.last_token_usage?.[k])]));
+    const last=p.info.last_token_usage,hasLast=validUsage(last,next);
+    if ((!this.last || reset) && !hasLast && at>=this.now-7*86400000) this.partial=true;
+    const delta = this.last && !reset ? Object.fromEntries(keys.map(k=>[k,Math.max(0,next[k]-this.last[k])])) : Object.fromEntries(keys.map(k=>[k,hasLast?count(last[k]):0]));
     this.last=next;
     if (at>=this.now-7*86400000 && delta.input_tokens+delta.output_tokens>0) this.events.push({at,...delta});
   }
 }
 
-export function collectInsights({codexHome,now=Date.now(),maxFiles=256,maxBytes=128*1024*1024,quotaAfterMs=0}) {
+export function collectInsights({codexHome,now=Date.now(),maxFiles=256,maxBytes=128*1024*1024,quotaAfterMs=0,maxQuotaBytes=4*1024*1024,maxQuotaFileBytes=2*1024*1024}) {
   const files=[]; let visited=0, complete=true, scannedBytes=0;
   const walk=(dir,depth=0)=>{
     if(depth>5 || visited>12000){complete=false;return;}
-    let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch{return;}
+    let entries;try{entries=fs.readdirSync(dir,{withFileTypes:true});}catch(error){if(error.code!=='ENOENT')complete=false;return;}
     for(const e of entries){visited++;if(visited>12000){complete=false;break;}const f=path.join(dir,e.name);
       if(e.isSymbolicLink())continue;
       if(e.isDirectory())walk(f,depth+1);
-      else if(e.isFile() && /^rollout-.*\.jsonl$/.test(e.name)) {const s=fs.statSync(f);if(s.mtimeMs>=now-8*86400000)files.push({f,mtime:s.mtimeMs});}
+      else if(e.isFile() && /^rollout-.*\.jsonl$/.test(e.name)) {try{const s=fs.statSync(f);if(s.mtimeMs>=now-8*86400000)files.push({f,mtime:s.mtimeMs,size:s.size,ino:s.ino,dev:s.dev});}catch{complete=false;}}
     }
   };
   walk(path.join(codexHome,'sessions'));walk(path.join(codexHome,'archived_sessions'));
   files.sort((a,b)=>b.mtime-a.mtime); if(files.length>maxFiles)complete=false;
+  const candidates=files.slice(0,maxFiles);
+  const latest=scanQuotaFiles(candidates,{createParser:()=>new InsightAccumulator(now,{quotaAfterMs}),
+    mergeWindows:(before,next)=>mergeQuotaWindows(before,next,now),maxBytes:maxQuotaBytes,maxFileBytes:maxQuotaFileBytes,enumerationComplete:complete});
   const totals={total:0,input:0,output:0,cachedInput:0,reasoningOutput:0,last5Hours:0,last7Days:0};
-  let quota=null, scannedFiles=0; const seen=new Set();
-  for(const {f} of files.slice(0,maxFiles)) {
+  let quota=latest.windows.length?{windows:latest.windows,at:Math.max(...latest.windows.map(w=>w.observedAt))}:null, scannedFiles=0; const seen=new Set();
+  for(const {f,size} of candidates) {
     if(scannedBytes>=maxBytes){complete=false;break;}
     const parser=new InsightAccumulator(now,{quotaAfterMs}), decoder=new StringDecoder('utf8');
     let fd;try{fd=fs.openSync(f,'r');}catch{complete=false;continue;}
-    let pending='',discard=false;const buffer=Buffer.alloc(65536);
-    try{while(scannedBytes<maxBytes){const n=fs.readSync(fd,buffer,0,Math.min(buffer.length,maxBytes-scannedBytes),null);if(!n)break;scannedBytes+=n;pending+=decoder.write(buffer.subarray(0,n));
+    let pending='',discard=false,fileBytes=0;const buffer=Buffer.alloc(65536);
+    try{while(scannedBytes<maxBytes && fileBytes<size){const n=fs.readSync(fd,buffer,0,Math.min(buffer.length,maxBytes-scannedBytes,size-fileBytes),null);if(!n)break;scannedBytes+=n;fileBytes+=n;pending+=decoder.write(buffer.subarray(0,n));
       let end;while((end=pending.indexOf('\n'))>=0){const line=pending.slice(0,end);pending=pending.slice(end+1);if(discard){discard=false;continue;}if(line.length>1024*1024){complete=false;continue;}
         if(!/"(?:token_count|session_meta)"/.test(line)) {if(parser.skip>0)parser.skip--;continue;}
         try{parser.accept(JSON.parse(line));}catch{complete=false;}
       }
       if(pending.length>1024*1024){pending='';discard=true;complete=false;}
-    }}catch{complete=false;}finally{fs.closeSync(fd);}
-    if(scannedBytes>=maxBytes)complete=false;
+    }
+      if(fileBytes===size && pending && !discard){pending+=decoder.end();if(pending.length>1024*1024)complete=false;else if(/"(?:token_count|session_meta)"/.test(pending)){try{parser.accept(JSON.parse(pending));}catch{complete=false;}}}
+    }catch{complete=false;}finally{fs.closeSync(fd);}
+    if(fileBytes<size)complete=false;
     scannedFiles++;
     // Copies in sessions/archived_sessions can contain complementary windows.
     // Merge quota before the token-session deduplication below.
@@ -135,6 +148,8 @@ export function collectInsights({codexHome,now=Date.now(),maxFiles=256,maxBytes=
     for(const e of parser.events){const total=e.input_tokens+e.output_tokens;totals.input+=e.input_tokens;totals.output+=e.output_tokens;totals.cachedInput+=e.cached_input_tokens;totals.reasoningOutput+=e.reasoning_output_tokens;totals.total+=total;if(e.at>=now-5*3600000)totals.last5Hours+=total;}
   }
   totals.last7Days=totals.total;
-  return {tokens:{...totals,period:'rolling-7-days',complete,scannedFiles,note:'本机近 7 天已观测 token；缓存输入已含在输入内，推理输出已含在输出内。近 5 小时是滚动统计，不是官方额度窗口。'},windows:quota?.windows||[],observedAt:quota?.at||null};
+  // An unscanned/partial zero is absence of evidence, not evidence of zero use.
+  if(!complete)for(const key of Object.keys(totals))if(totals[key]===0)totals[key]=null;
+  return {tokens:{...totals,period:'rolling-7-days',complete,scannedFiles,note:'本机近 7 天已观测 token；缓存输入已含在输入内，推理输出已含在输出内。近 5 小时是滚动统计，不是官方额度窗口。'},windows:quota?.windows||[],observedAt:quota?.at||null,quotaScan:latest.scan};
 }
 if(parentPort) {try{parentPort.postMessage(collectInsights(workerData));}catch{parentPort.postMessage({error:'local-observation-unavailable'});}}

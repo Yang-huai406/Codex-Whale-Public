@@ -2,6 +2,7 @@ const { app, BrowserWindow, Tray, Menu, nativeImage, screen, ipcMain, globalShor
 const path = require('node:path');
 const fs = require('node:fs');
 const { UiStateStore } = require('./ui-state-store.cjs');
+const { createHotkeyController } = require('./hotkeys.cjs');
 const { shutdownCompanion } = require('./lifecycle.cjs');
 const { externalWebUrl } = require('./external-links.cjs');
 const { syncNativeViewport } = require('./native-viewport.cjs');
@@ -11,6 +12,7 @@ const { validateWindowShape, EMPTY_SHAPE } = require('./window-shape.cjs');
 const { createVisibilityController } = require('./visibility.cjs');
 const { createVisibilityRecorder } = require('./visibility-recorder.cjs');
 const { createSurfaceGuard } = require('./surface-guard.cjs');
+const { createSurfaceViewport } = require('./surface-viewport.cjs');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const root = path.resolve(__dirname, '..');
@@ -18,14 +20,21 @@ const dataDir = process.argv.find(a => a.startsWith('--whale-data='))?.slice(13)
 const fixture = process.env.WHALE_DESKTOP_TEST === '1';
 const initialHost = (() => { try { const h = JSON.parse(process.env.WHALE_INITIAL_HOST || 'null'); return h?.hostAlive ? h : null; } catch { return null; } })();
 const startupAt = Date.now();
-const startup = { revision: 'complete-audit-v1', requestedAt: Number(process.env.WHALE_LAUNCH_TIME) || startupAt, mainAt: startupAt, phases: {} };
+const startup = { revision: require('../package.json').codexBuild || 'complete-audit-v1', requestedAt: Number(process.env.WHALE_LAUNCH_TIME) || startupAt, mainAt: startupAt, phases: {} };
 const markStartup = phase => { if (startup.phases[phase] == null) startup.phases[phase] = Date.now() - startup.requestedAt; };
 markStartup('main');
 const isMac = process.platform === 'darwin';
-const usesWindowShape = process.platform === 'win32';
-const usesSurfaceGuard = usesWindowShape && (!fixture || process.env.WHALE_NATIVE_SURFACE_GUARD === '1');
+const isLinux = process.platform === 'linux';
+const usesWindowShape = process.platform === 'win32' || isLinux;
+const usesSurfaceGuard = process.platform === 'win32' && (!fixture || process.env.WHALE_NATIVE_SURFACE_GUARD === '1');
+const ignoreMouseOptions = isLinux ? undefined : { forward: !usesWindowShape };
+if (isLinux) {
+  const { assertLinuxRuntime } = require('./linux-policy.cjs');
+  assertLinuxRuntime();
+  app.commandLine.appendSwitch('ozone-platform', 'x11');
+}
 let windowShape = null, windowShapeError = null;
-const toDipRect = rect => isMac ? rect : screen.screenToDipRect(null, rect);
+const toDipRect = rect => process.platform === 'win32' ? screen.screenToDipRect(null, rect) : rect;
 // Windows layered/region-clipped transparent windows can remain logically
 // visible while their GPU surface stops presenting. Use the software path for
 // this small companion only; no settings or switches are applied to Codex.
@@ -54,7 +63,7 @@ let appliedNativeSize = '';
 const stateFile = path.join(dataDir, 'ui-state.json');
 const read = (f, fallback = {}) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch { return fallback; } };
 const save = (file, value) => { const temp = file + '.' + process.pid + '.tmp'; fs.writeFileSync(temp, JSON.stringify(value, null, 2)); fs.renameSync(temp, file); };
-let desktopMode = read(path.join(dataDir, 'follow-config.json')).mode === 'standalone' ? 'standalone' : 'follow-codex';
+let desktopMode = isLinux || read(path.join(dataDir, 'follow-config.json')).mode === 'standalone' ? 'standalone' : 'follow-codex';
 let desktopBoundsApplied = false, modePending = false;
 let recoveryAttempts = 0, recoveryTimer = null, readyTimer = null;
 const visibilityHistory = [];
@@ -66,7 +75,9 @@ const visibilityRecorder = createVisibilityRecorder({
       hostAlive: !!lastHost?.hostAlive, hostVisible: !!lastHost?.visible, modal: !!lastHost?.modal,
       native: lastHost?.visualDiagnostics || null, bounds: window.getBounds(),
       shape: windowShape, shapeError: !!windowShapeError, inputEnabled,
-      visibility: visibilityController.snapshot(), recoveryAttempts, presents, nativeOcclusionDisabled };
+      visibility: visibilityController.snapshot(), recoveryAttempts, presents, nativeOcclusionDisabled,
+      surfaceGuard: usesSurfaceGuard ? surfaceGuard.snapshot() : null,
+      surfaceViewport: usesSurfaceGuard ? surfaceViewport.snapshot() : null };
   },
   write: (name, value) => save(path.join(dataDir, name), value),
 });
@@ -74,11 +85,31 @@ function reportVisibility() {
   try { lastDiagnosticReport = visibilityRecorder.report(); return lastDiagnosticReport; }
   catch { return { saved: false }; }
 }
+let hotkeys = null;
 const uiStore = new UiStateStore(stateFile);
 const values = () => uiStore.get();
 const storeValues = input => uiStore.set(input);
 let gpuStatus = null, inputEnabled = false, keyboardFocus = false, testCursor = null, lastCursor = '', presents = 0;
 let surfacePacket = null, surfaceFlushScheduled = false, surfaceLastReport = '', deferredShape = null;
+const surfaceInstance = randomUUID();
+const surfaceViewport = createSurfaceViewport({ instance: surfaceInstance });
+let announcedSurfaceHandle = '';
+function surfaceHandle() {
+  const handle = window.getNativeWindowHandle().readBigUInt64LE().toString();
+  if (usesSurfaceGuard && handle !== announcedSurfaceHandle) {
+    announcedSurfaceHandle = handle;
+    process.stdout.write(JSON.stringify({ overlayHandle: handle, surfaceInstance }) + '\n');
+  }
+  return handle;
+}
+function syncSurfaceViewport() {
+  if (!usesSurfaceGuard || !window || window.isDestroyed()) return null;
+  const state = surfaceViewport.sample(window.getContentBounds(), surfaceHandle());
+  if (state.changed) surfaceGuard.reset(state.reason || 'viewport-changed');
+  else if (!state.viewport || (surfaceGuard.ready() && (state.rawChanged || surfaceGuard.snapshot().geometryPending)))
+    surfaceGuard.pendingGeometry(state.reason || 'native-geometry-unverified', state.boundedProof);
+  return state;
+}
 function publishSurface(packet) {
   if (!usesSurfaceGuard || !packet) return;
   surfacePacket = packet;
@@ -94,7 +125,7 @@ function publishSurface(packet) {
   setImmediate(flush);
 }
 const surfaceGuard = createSurfaceGuard({
-  instance: randomUUID(),
+  instance: surfaceInstance,
   requireHeartbeat: usesSurfaceGuard,
   stable: () => { recoveryAttempts = 0; },
   revoke: reason => {
@@ -125,16 +156,20 @@ app.on('gpu-info-update', () => {
 function invalidate() { if (window && !window.isDestroyed()) { presents++; window.webContents.invalidate(); } }
 function applyWindowShape(rects) {
   if (!usesWindowShape || quitting || !window || window.isDestroyed() || window.webContents.isDestroyed()) return false;
-  const shape = validateWindowShape(rects, window.getContentBounds());
+  const native = usesSurfaceGuard ? syncSurfaceViewport() : null;
+  const viewport = usesSurfaceGuard ? native?.viewport : window.getContentBounds();
+  if (!viewport) { deferredShape = rects; return false; }
+  const shape = validateWindowShape(rects, viewport);
   if (!shape) { if (usesSurfaceGuard) surfaceGuard.fail('invalid-shape'); return false; }
   // Freeze only the hidden/unverified native request until its ACK arrives.
   // Continuous animation must not starve startup by making every ACK obsolete.
   if (usesSurfaceGuard && (!surfaceGuard.canApply() || (surfaceGuard.ready() && !window.isVisible()))) { deferredShape = shape; return true; }
   try {
     window.setShape(shape);
+    if (isLinux && rendererReady) window.setIgnoreMouseEvents(false);
     const recovering = !!windowShapeError;
     windowShape = shape; windowShapeError = null;
-    if (usesSurfaceGuard) publishSurface(surfaceGuard.next(shape, window.getContentBounds(), window.getNativeWindowHandle().readBigUInt64LE(), { retainProof: rendererReady && window.isVisible() }));
+    if (usesSurfaceGuard) publishSurface(surfaceGuard.next(shape, viewport, surfaceHandle(), { retainProof: rendererReady && window.isVisible() }));
     // Changing a native region also changes which transparent compositor pixels
     // may be presented. Submit the existing frame once; never hide/reload it.
     invalidate();
@@ -146,7 +181,7 @@ function applyWindowShape(rects) {
     if (usesSurfaceGuard) surfaceGuard.fail('shape-apply-failed');
     // Keep the last successful region. If even the initial shape failed, stay
     // hidden instead of exposing a full-client-area surface or reload looping.
-    if (!windowShape) { inputEnabled = false; window.setIgnoreMouseEvents(true, { forward: !usesWindowShape }); window.hide(); }
+    if (!windowShape) { inputEnabled = false; window.setIgnoreMouseEvents(true, ignoreMouseOptions); window.hide(); }
     return false;
   }
 }
@@ -217,7 +252,7 @@ async function showStatusDialog() {
     buttons: ['关闭'],
   });
 }
-function pauseAndQuit() { save(path.join(dataDir, 'pause-until-host-exit.json'), { pauseAll: desktopMode === 'standalone', hostPid: lastHost?.hostPid || 0, hostSession: lastHost?.hostSession || '', hostWindow: lastHost?.window || '0' }); app.quit(); }
+function pauseAndQuit() { save(path.join(dataDir, 'pause-until-host-exit.json'), { pauseAll: desktopMode === 'standalone', ...(isLinux ? { installId: read(path.join(dataDir, 'follow-config.json')).installId } : {}), hostPid: lastHost?.hostPid || 0, hostSession: lastHost?.hostSession || '', hostWindow: lastHost?.window || '0' }); app.quit(); }
 function isMainFrame(event) { if(!acceptsWindowMessage(window,event,quitting))return false;try{return event.senderFrame === window.webContents.mainFrame;}catch{return false;} }
 async function openWebLink(value, gestureRequired = true) {
   if (gestureRequired && (!trustedGestureAt || Date.now() - trustedGestureAt > 1000)) return false;
@@ -238,7 +273,20 @@ async function setHost(host) {
   if (!host || typeof host.hostAlive !== 'boolean') return;
   if (Number.isSafeInteger(host.serial)) { if (host.serial <= hostSequence) return; hostSequence = host.serial; }
   hostHeartbeat = Date.now(); lastHost = host;
-  if (usesSurfaceGuard) { surfaceGuard.observeHeartbeat(host.surfaceHeartbeat); if (host.surfaceGuard) surfaceGuard.accept(host.surfaceGuard); }
+  if (usesSurfaceGuard && window && !window.isDestroyed()) {
+    const batch = host.surfaceBatch;
+    const nativeViewport = batch ? batch.viewport : host.surfaceViewport;
+    const nativeReport = batch ? (batch.report?.sampledAt === batch.viewport?.sampledAt &&
+      batch.report?.observedViewportRevision === batch.viewport?.revision ? batch.report : null) : host.surfaceGuard;
+    surfaceGuard.observeHeartbeat(batch ? batch.heartbeat : host.surfaceHeartbeat);
+    surfaceViewport.observe(nativeViewport, surfaceHandle(), nativeReport);
+    const geometry = syncSurfaceViewport();
+    if ((geometry?.changed || geometry?.rawChanged) && geometry.viewport) {
+      applyWindowShape(deferredShape || windowShape || EMPTY_SHAPE);
+      window.webContents.send('whale-shape-request');
+    }
+    if (nativeReport) surfaceGuard.accept(nativeReport);
+  }
   // Record the observed state before any lifecycle recovery can change it.
   if (usesWindowShape) { try { visibilityRecorder.sample(); } catch {} }
   if (host.monitorExit) { app.quit(); return; }
@@ -297,7 +345,7 @@ else {
     const { startBridge } = await import(pathToFileURL(path.join(root, 'runtime', 'bridge.mjs')));
     let testOptions = {};
     if (fixture) { const { makeFixture } = await import(pathToFileURL(path.join(root, 'tests', process.env.WHALE_CONNECTIONS_UI_TEST === '1' ? 'connection-ui-fixture.mjs' : 'desktop-fixture.mjs'))); testOptions = await makeFixture(dataDir); }
-    dispatcher = createDispatcher({ dataDir, fetchImpl: (url, options) => net.fetch(url, options), onStop: pauseAndQuit, onShow: show, statusInfo: () => ({ followCodex: desktopMode !== 'standalone', desktopMode, rendererReady, recoveryAttempts, manuallyHidden, platform: process.platform, followMode: lastHost?.followMode || null, hostPid: lastHost?.hostPid || null, visible: !!window?.isVisible(), modePending, windowShape, windowShapeError, windowBounds: window?.getBounds(), visibility: visibilityController.snapshot(), nativeFollowing: !!lastHost?.nativeFollowing, mouseRouting: { forwardedMouseMoves: !usesWindowShape, cursorPollMs: usesWindowShape ? 16 : 50 }, diagnostics: { shortcutRegistered: diagnosticShortcutRegistered, lastReport: lastDiagnosticReport, native: lastHost?.visualDiagnostics || null }, startup, rendering: gpuStatus, surfaceGuard: usesSurfaceGuard ? surfaceGuard.snapshot() : null }), ...testOptions });
+    dispatcher = createDispatcher({ dataDir, fetchImpl: (url, options) => net.fetch(url, options), onStop: pauseAndQuit, onShow: show, statusInfo: () => ({ hotkeys: hotkeys?.get() || null, followCodex: desktopMode !== 'standalone', desktopMode, rendererReady, recoveryAttempts, manuallyHidden, platform: process.platform, displayBackend: isLinux ? 'x11' : null, followMode: lastHost?.followMode || null, hostPid: lastHost?.hostPid || null, visible: !!window?.isVisible(), modePending, windowShape, windowShapeError, windowBounds: window?.getBounds(), visibility: visibilityController.snapshot(), nativeFollowing: !!lastHost?.nativeFollowing, mouseRouting: { forwardedMouseMoves: !usesWindowShape, cursorPollMs: usesWindowShape ? 16 : 50 }, diagnostics: { shortcutRegistered: diagnosticShortcutRegistered, lastReport: lastDiagnosticReport, native: lastHost?.visualDiagnostics || null }, startup, rendering: gpuStatus, surfaceGuard: usesSurfaceGuard ? surfaceGuard.snapshot() : null }), ...testOptions });
     markStartup('dispatcherReady');
     await importLegacyStorage();
     session.defaultSession.protocol.handle('whale', async request => {
@@ -339,8 +387,9 @@ else {
     markStartup('windowCreated');
     window.once('ready-to-show', () => markStartup('frameReady'));
     if (fixture) window.webContents.on('console-message', (_event, ...args) => { const d = args[0]; if (typeof d === 'object' ? d.level === 'error' : d === 3) rendererErrors.push(typeof d === 'object' ? d.message : args[1]); });
-    if (!fixture || usesSurfaceGuard) process.stdout.write(JSON.stringify({ overlayHandle: window.getNativeWindowHandle().readBigUInt64LE().toString() }) + '\n');
-    window.setIgnoreMouseEvents(true, { forward: !usesWindowShape });
+    if (usesSurfaceGuard) surfaceHandle();
+    else if (!fixture) process.stdout.write(JSON.stringify({ overlayHandle: window.getNativeWindowHandle().readBigUInt64LE().toString() }) + '\n');
+    window.setIgnoreMouseEvents(true, ignoreMouseOptions);
     window.on('show', () => {
       // A recovered owned HWND can have a 40ms delayed show. Keep the verified
       // request stable through that delay, then resume the coalesced animation.
@@ -349,10 +398,12 @@ else {
     });
     window.on('hide', () => diagnose('window-hidden'));
     window.on('resize', () => {
-      if (usesSurfaceGuard) surfaceGuard.reset('viewport-changed');
+      // Electron also emits resize for rounded outer bounds during a native
+      // SetWindowPos(NoSize). Only a real client/DPI identity change revokes.
+      const geometry = usesSurfaceGuard ? syncSurfaceViewport() : null;
       invalidate();
       // Keep the previous region while the renderer lays out the new viewport.
-      if (usesWindowShape && !window.webContents.isDestroyed()) window.webContents.send('whale-shape-request');
+      if (usesWindowShape && (!usesSurfaceGuard || geometry?.changed) && !window.webContents.isDestroyed()) window.webContents.send('whale-shape-request');
     });
     window.webContents.on('did-start-loading', () => {
       if(quitting || !window || window.isDestroyed())return;
@@ -361,13 +412,21 @@ else {
       if (usesWindowShape) applyWindowShape(EMPTY_SHAPE);
       visibility();
       setKeyboardFocus(false);
-      window.setIgnoreMouseEvents(true, { forward: !usesWindowShape });
+      window.setIgnoreMouseEvents(true, ignoreMouseOptions);
     });
     window.webContents.setWindowOpenHandler(({ url }) => { openWebLink(url).catch(() => {}); return { action: 'deny' }; });
     window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(UI_ORIGIN + '/')) event.preventDefault(); });
     session.defaultSession.setPermissionRequestHandler((_web, _permission, callback) => callback(false));
     ipcMain.on('whale-storage', event => { event.returnValue = acceptsWindowMessage(window,event,quitting) ? values() : {}; });
     ipcMain.on('whale-save-storage', (event, input) => { if (acceptsWindowMessage(window,event,quitting)) storeValues(input); });
+    ipcMain.handle('whale-hotkey-get', event => {
+      if (!acceptsWindowMessage(window, event, quitting)) return { ok: false, error: '无效的桌面请求。' };
+      return hotkeys?.get() || { ok: false, error: '快捷键尚未就绪。' };
+    });
+    ipcMain.handle('whale-hotkey-save', (event, config) => {
+      if (!acceptsWindowMessage(window, event, quitting)) return { ok: false, error: '无效的桌面请求。' };
+      return hotkeys?.set(config) || { ok: false, error: '快捷键尚未就绪。' };
+    });
     ipcMain.on('whale-user-gesture', event => { if (isMainFrame(event)) trustedGestureAt = Date.now(); });
     ipcMain.on('whale-shape', (event, rects) => { if (isMainFrame(event)) applyWindowShape(rects); });
     ipcMain.handle('whale-open-external', (event, url) => isMainFrame(event) ? openWebLink(url) : false);
@@ -389,12 +448,14 @@ else {
       try { fs.rmSync(path.join(dataDir, 'desktop-error.json'), { force: true }); } catch {}
       clearTimeout(readyTimer); readyTimer = null;
       clearTimeout(recoveryTimer); recoveryTimer = null;
-      rendererReady = true; diagnose('ready'); window.webContents.send('whale-desktop-mode', desktopMode); visibility(); flushCommands(); invalidate(); sendCursor(true);
+      rendererReady = true; if(isLinux&&windowShape&&!windowShapeError)window.setIgnoreMouseEvents(false); diagnose('ready'); window.webContents.send('whale-desktop-mode', desktopMode); visibility(); flushCommands(); invalidate(); sendCursor(true);
     });
     ipcMain.on('whale-interactive', (event, enabled) => {
       if (!acceptsWindowMessage(window,event,quitting) || (usesWindowShape && !windowShape) || (usesSurfaceGuard && !surfaceGuard.ready()) || typeof enabled !== 'boolean' || enabled === inputEnabled) return;
       inputEnabled = enabled;
-      window.setIgnoreMouseEvents(!enabled, { forward: !usesWindowShape });
+      // On Linux X11, native shape supplies the bounded input islands; keeping
+      // them enabled avoids a polling race before a rapid first click.
+      window.setIgnoreMouseEvents(isLinux ? false : !enabled, ignoreMouseOptions);
     });
     ipcMain.on('whale-keyboard-focus', (event, editing) => {
       if (acceptsWindowMessage(window,event,quitting) && typeof editing === 'boolean') setKeyboardFocus(editing);
@@ -402,13 +463,21 @@ else {
     // Windows uses the native cursor sampler instead of forwarding ignored mouse
     // messages into Chromium, which must not arbitrate the host cursor.
     const cursorPoll = setInterval(sendCursor, usesWindowShape ? 16 : 50);
-    const surfacePoll = usesSurfaceGuard ? setInterval(() => surfaceGuard.tick(), 100) : null;
+    const surfacePoll = usesSurfaceGuard ? setInterval(() => {
+      const geometry = syncSurfaceViewport();
+      if ((geometry?.changed || geometry?.rawChanged) && geometry.viewport && !window.webContents.isDestroyed()) {
+        applyWindowShape(deferredShape || windowShape || EMPTY_SHAPE);
+        window.webContents.send('whale-shape-request');
+      }
+      surfaceGuard.tick();
+    }, 100) : null;
     app.once('will-quit', () => { clearInterval(surfacePoll); surfaceGuard.dispose(); });
     app.once('will-quit', () => clearInterval(cursorPoll));
     const icon = nativeImage.createFromPath(path.join(root, 'assets', 'DSniang1.png')).resize({ width: 24, height: 24 });
-    tray = new Tray(icon); tray.setToolTip('API 余额小鲸鱼 · 跟随 Codex');
-    updateTray();
-    tray.on('double-click', toggle); globalShortcut.register(isMac ? 'Command+Option+W' : 'Control+Alt+W', toggle);
+    try { tray = new Tray(icon); tray.setToolTip('API 余额小鲸鱼 · 跟随 Codex'); updateTray(); tray.on('double-click', toggle); }
+    catch (error) { if (!isLinux) throw error; diagnose('linux-tray-unavailable'); }
+    hotkeys = createHotkeyController({ globalShortcut, toggle, file: path.join(dataDir, 'hotkey-settings.json') });
+    hotkeys.initialize();
     if (usesWindowShape && !fixture) diagnosticShortcutRegistered = globalShortcut.register('Control+Alt+Shift+F10', reportVisibility);
     bridge = await startBridge(dispatcher, { dataDir, onHost: setHost, onMode: setMode, onResetPosition: resetPosition });
     markStartup('bridgeReady');
@@ -416,7 +485,7 @@ else {
     markStartup('pageLoaded');
     if (lastHost) await setHost(lastHost);
     if (fixture) {
-      const fixtureModule = process.env.WHALE_SURFACE_GUARD_TEST === '1' ? 'surface-guard-fixture.mjs' : process.env.WHALE_CONNECTIONS_UI_TEST === '1' ? 'connection-ui-fixture.mjs' : process.env.WHALE_ACCOUNT_NOTICES === '1' ? 'account-notice-fixture.mjs' : process.env.WHALE_RAPID_CLICK === '1' ? 'rapid-click-fixture.mjs' : process.env.WHALE_ISSUE_LAYOUT === '1' ? 'issue-layout-fixture.mjs' : process.env.WHALE_ROOT_FIXES === '1' ? 'root-fixes-fixture.mjs' : process.env.WHALE_POSITION_MEMORY === '1' ? 'position-memory-fixture.mjs' : process.env.WHALE_VISIBILITY_STRESS === '1' ? 'visibility-stress-fixture.mjs' : process.env.WHALE_DESKTOP_AUDIT === '1' ? 'desktop-audit-fixture.mjs' : 'desktop-fixture.mjs';
+      const fixtureModule = process.env.WHALE_SUBSCRIPTION_UI_TEST === '1' ? 'subscription-ui-fixture.mjs' : process.env.WHALE_SURFACE_GUARD_TEST === '1' ? 'surface-guard-fixture.mjs' : process.env.WHALE_CONNECTIONS_UI_TEST === '1' ? 'connection-ui-fixture.mjs' : process.env.WHALE_ACCOUNT_NOTICES === '1' ? 'account-notice-fixture.mjs' : process.env.WHALE_RAPID_CLICK === '1' ? 'rapid-click-fixture.mjs' : process.env.WHALE_ISSUE_LAYOUT === '1' ? 'issue-layout-fixture.mjs' : process.env.WHALE_ROOT_FIXES === '1' ? 'root-fixes-fixture.mjs' : process.env.WHALE_POSITION_MEMORY === '1' ? 'position-memory-fixture.mjs' : process.env.WHALE_VISIBILITY_STRESS === '1' ? 'visibility-stress-fixture.mjs' : process.env.WHALE_DESKTOP_AUDIT === '1' ? 'desktop-audit-fixture.mjs' : 'desktop-fixture.mjs';
       const { verifyDesktop } = await import(pathToFileURL(path.join(root, 'tests', fixtureModule)));
       await verifyDesktop({ app, window, screen, setHost, setTestCursor, dispatcher, dataDir, errors: rendererErrors, openedLinks: fixtureOpenedLinks, renderInfo: () => ({ gpuStatus, presents, inputEnabled, keyboardFocus, windowShape, windowShapeError, visibility: visibilityController.snapshot(), surfaceGuard: usesSurfaceGuard ? surfaceGuard.snapshot() : null }) });
     }
@@ -443,7 +512,7 @@ else {
     let finished = false;
     const finish = () => {
       if (finished) return; finished = true;
-      globalShortcut.unregisterAll(); tray?.destroy();
+      hotkeys?.dispose(); globalShortcut.unregisterAll(); tray?.destroy();
       // Cleanup above replaces renderer beforeunload: an unresponsive renderer
       // must not be asked to approve quitting a second time.
       app.exit(0);
@@ -481,6 +550,7 @@ function recoverRenderer(reason) {
 }
 function setMode(mode) {
   if(quitting || !window || window.isDestroyed())return false;
+  if (mode === 'follow-codex' && typeof isLinux !== 'undefined' && isLinux) return false;
   if (!['standalone', 'follow-codex'].includes(mode)) return false;
   if (desktopMode === mode) { window.webContents.send(modePending ? 'whale-desktop-mode-changing' : 'whale-desktop-mode', mode); return true; }
   window.webContents.send('whale-desktop-mode-changing', mode);
@@ -500,7 +570,7 @@ function updateTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '显示 / 隐藏小鲸鱼', click: toggle }, { label: '恢复显示小鲸鱼', click: show },
     { label: '进入桌面', type: 'radio', checked: desktopMode === 'standalone', click: () => setMode('standalone') },
-    { label: '跟随 Codex', type: 'radio', checked: desktopMode === 'follow-codex', click: () => setMode('follow-codex') },
+    { label: isLinux ? '跟随 Codex（Linux 后续支持）' : '跟随 Codex', type: 'radio', enabled: !isLinux, checked: desktopMode === 'follow-codex', click: () => setMode('follow-codex') },
     { label: '刷新余额', click: () => sendCommand('balance') }, { label: '查看用量记录', click: () => sendCommand('usage') },
     { label: 'API 设置', click: () => sendCommand('settings') }, { label: '查看运行状态', click: showStatusDialog },
     { type: 'separator' }, { label: desktopMode === 'standalone' ? '退出（手动启动后恢复）' : '本次退出（下次打开 Codex 恢复）', click: pauseAndQuit }

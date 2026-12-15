@@ -74,26 +74,25 @@ test('failed observation and failed ACK writes retry without losing or repeating
   fail=false;ledger.acknowledgeNotices(scope,meter,[first.id]);ledger.observe(scope,sample(0.3));assert.equal(ledger.accountNotice(scope,meter),null);
 });
 
-test('parallel failure produces an account notification while the failed turn stays unattributed',async t=>{
+test('parallel failure publishes only its root outcome and keeps account totals unattributed',async t=>{
   const {service,provider}=fixture(t),s=service();await s.getBalance({force:true});
   const a={id:'a:t',sessionId:'a',turnId:'t'},b={id:'b:t',sessionId:'b',turnId:'t'};
   s.beginTurn(a);await s.turns.get(a.id).start;s.beginTurn(b);await s.turns.get(b.id).start;
   provider.used=0.25;await s.finishTurn({...b,outcome:'failed',statusNotify:true,byModel:{}});
-  assert.equal(s.lastTurn().amount,null);const result=s.accountNotices(),notice=result.notices[0];
-  assert.equal(notice.amount,0.25);assert.equal(notice.concurrent,true);assert.equal(notice.concurrentCount,2);assert.equal(result.scope,notice.scope);
-  await s.finishTurn({...a,outcome:'completed',byModel:{}});assert.equal(s.accountNotices().notices[0].id,notice.id);
-  s.ackAccountNotices([notice.id]);assert.deepEqual(s.accountNotices().notices,[]);assert.equal(s.usageRecords().today.total,0.25);
+  assert.equal(s.lastTurn().amount,null);assert.equal(s.lastTurn().seq,1);assert.deepEqual(s.accountNotices().notices,[]);
+  await s.finishTurn({...a,outcome:'completed',byModel:{}});
+  assert.equal(s.lastTurn().seq,2);assert.deepEqual(s.accountNotices().notices,[]);assert.equal(s.usageRecords().today.total,0.25);
 });
 
 test('cached and failed balance queries never duplicate; delayed refresh reports later debit',async t=>{
   const {service,provider}=fixture(t),s=service();await s.getBalance({force:true});provider.used=0.4;await s.getBalance({force:true});
-  const first=s.accountNotices().notices[0];s.ackAccountNotices([first.id]);await s.getBalance();assert.deepEqual(s.accountNotices().notices,[]);
+  assert.deepEqual(s.accountNotices().notices,[]);await s.getBalance();assert.equal(s.usageRecords().today.total,0.4);
   provider.failure=Object.assign(Error('transient'),{transient:true});provider.used=0.8;assert.equal((await s.getBalance({force:true})).stale,true);assert.deepEqual(s.accountNotices().notices,[]);
-  provider.failure=null;await s.getBalance({force:true});assert.equal(s.accountNotices().notices[0].amount,0.4);
+  provider.failure=null;await s.getBalance({force:true});assert.equal(s.usageRecords().today.total,0.8);assert.deepEqual(s.accountNotices().notices,[]);
 });
 
 test('service filters and rejects prior-account/context notices before any new balance sample',async t=>{
-  const {service,provider,current}=fixture(t),s=service();await s.getBalance({force:true});provider.used=1;await s.getBalance({force:true});const notice=s.accountNotices().notices[0];
+  const {service,provider,current}=fixture(t),s=service();await s.getBalance({force:true});provider.used=1;await s.getBalance({force:true});const notice={id:'account-00000000-0000-4000-8000-000000000000:1'};
   current.accountId='d'.repeat(24);assert.deepEqual(s.accountNotices().notices,[]);assert.throws(()=>s.ackAccountNotices([notice.id]));
   current.accountId='a'.repeat(24);current.setting.balanceScale=2;assert.deepEqual(s.accountNotices().notices,[]);assert.throws(()=>s.ackAccountNotices([notice.id]));
 });
@@ -112,12 +111,12 @@ test('all previously acknowledged batch IDs remain idempotent without an unbound
   assert.ok(JSON.stringify(ledger.load(scope).accountNotices).length<500);
 });
 
-test('service restores actual provider currency and durable issued notice across restart',async t=>{
+test('service restores actual provider currency without replaying polling notices across restart',async t=>{
   const {service,current,provider}=fixture(t);current.setting.currency='CNY';
   provider.balance=async c=>({ok:true,accountId:c.accountId,currency:'USD',totalUsed:provider.used,totalBalance:100-provider.used});
-  const first=service();await first.getBalance({force:true});provider.used=0.7;await first.getBalance({force:true});const notice=first.accountNotices().notices[0];assert.equal(notice.currency,'USD');
-  await first.close();const restarted=service();assert.deepEqual(restarted.accountNotices().notices,[notice]);
-  restarted.ackAccountNotices([notice.id]);assert.deepEqual(restarted.accountNotices().notices,[]);
+  const first=service();await first.getBalance({force:true});provider.used=0.7;await first.getBalance({force:true});assert.deepEqual(first.accountNotices().notices,[]);
+  await first.close();const restarted=service();assert.deepEqual(restarted.accountNotices().notices,[]);
+  assert.equal(restarted.accountNoticeContext().scope.slice(-3),'USD');
 });
 
 test('out-of-order balance responses cannot manufacture or duplicate account debit notices',async t=>{
@@ -128,7 +127,7 @@ test('out-of-order balance responses cannot manufacture or duplicate account deb
   const newer=s.getBalance({force:true});
   const reply=(index,used)=>requests[index].resolve({ok:true,accountId:current.accountId,currency:'USD',totalUsed:used,totalBalance:100-used});
   reply(1,0.6);await newer;reply(0,0.3);await older;
-  const notice=s.accountNotices().notices[0];assert.equal(notice.amount,0.6);s.ackAccountNotices([notice.id]);
+  assert.equal(s.usageRecords().today.total,0.6);assert.deepEqual(s.accountNotices().notices,[]);
   const unchanged=s.getBalance({force:true});reply(2,0.6);await unchanged;assert.deepEqual(s.accountNotices().notices,[]);
 });
 

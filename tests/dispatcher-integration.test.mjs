@@ -38,6 +38,9 @@ test('media policy and the guarded script are served locally before widget start
   const html = (await server.dispatch('/widget.html')).body.toString();
   assert.ok(html.indexOf('src="/media-guard.js"') >= 0 && html.indexOf('src="/media-guard.js"') < html.indexOf('src="/dsh-whale/widget.js"'));
   assert.ok(html.indexOf('src="/turn-notice.js"') >= 0 && html.indexOf('src="/turn-notice.js"') < html.indexOf('src="/dsh-whale/widget.js"'));
+  const hotkeys = await server.dispatch('/hotkey-settings.js');
+  assert.equal(hotkeys.status, 200); assert.match(hotkeys.body.toString(), /WhaleHotkeys/);
+  assert.ok(html.includes('src="/hotkey-settings.js"'));
 });
 
 test('FX refresh=1 performs one deliberate fetch beyond a valid cache and preserves cooldown', async t => {

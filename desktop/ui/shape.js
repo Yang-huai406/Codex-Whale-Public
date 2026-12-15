@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const bridge=window.whaleDesktop;
-  if(bridge?.platform!=='win32'||typeof bridge.shape!=='function')return;
+  if(!(bridge?.supportsWindowShape||['win32','linux'].includes(bridge?.platform))||typeof bridge.shape!=='function')return;
   let scheduled=0,last='',updates=0,rectangles=[];
   const margin=16;
   const animationPromises=new WeakMap();

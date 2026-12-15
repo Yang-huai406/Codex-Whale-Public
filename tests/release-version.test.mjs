@@ -9,7 +9,8 @@ const fixture=()=>({plugin:record(),packageMetadata:record(),lock:{...record(),p
 test('public release metadata, runtime and skill identify the same 0.4.1 candidate',()=>{
   assert.equal(VERSION,'0.4.1');assert.equal(verifyReleaseMetadata(),VERSION);
   const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
-  assert.equal(pkg.name,'api-balance-whale');assert.equal(pkg.codexBuild,'surface-audio-fix-20261007');
+  assert.equal(pkg.name,'api-balance-whale');assert.equal(pkg.codexBuild,'release-candidate-041-20261215');
+  assert.equal(pkg.distributionName,'Codex-v0.4.1');assert.equal(pkg.releaseTag,'codex-v0.4.1');
   const skill=fs.readFileSync(new URL('../skills/api-balance-whale/SKILL.md',import.meta.url),'utf8');
   assert.ok(skill.includes('# API 余额小鲸鱼 v'+VERSION));
 });
