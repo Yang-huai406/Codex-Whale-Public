@@ -127,3 +127,36 @@ test('zero quota budget and file-count truncation explicitly report incomplete o
   assert.equal(result.windows.length, 0); assert.equal(result.quotaScan.limited, true); assert.equal(result.tokens.total, null);
   assert.equal(collectInsights({ codexHome: f.root, now, maxFiles: 0 }).quotaScan.limited, true);
 });
+
+test('many large session headers do not hide the newest quota behind the per-file context share', t => {
+  const f = files(t);
+  // 128 个候选文件平分 2 MiB，每个头部只有 16 KiB，完整的元数据行需要 20 KiB 以上。
+  const header = row(meta({ base_instructions: 'x'.repeat(20 * 1024) }));
+  for (let i = 0; i < 128; i++) {
+    f.write(`rollout-wide-${i}.jsonl`, header + (i === 0 ? row(quota()) : filler), now - i);
+  }
+  const result = collectInsights({ codexHome: f.root, now, maxBytes: 4096 });
+  assert.deepEqual(result.windows.map(w => [w.windowDurationMins, w.usedPercent]), [[300, 35], [10080, 38]]);
+  assert.equal(result.observedAt, now - 1000);
+  assert.equal(result.tokens.complete, false);
+  assert.equal(result.quotaScan.limited, true);
+  assert.ok(result.quotaScan.scannedBytes <= 4 * 1024 * 1024);
+});
+
+test('recovered headers still exclude inherited history and snapshots before login', t => {
+  const f = files(t);
+  const wide = { base_instructions: 'x'.repeat(20 * 1024) };
+  f.write('rollout-child.jsonl', row(meta({ ...wide, subagent_history_start_ordinal: 1 })) +
+    row(quota(now, 99)) + row(quota(now - 5000, 85)) + row(quota(now - 1000, 25)));
+  f.write('rollout-fork.jsonl', row(meta({ ...wide, forked_from_id: 'parent', timestamp: new Date(now).toISOString() })) +
+    row(quota(now - 100, 98)), now - 1);
+  f.write('rollout-old.jsonl', row(meta(wide)) + row(quota(now - 5000, 85)), now - 2);
+  for (let i = 0; i < 13; i++) f.write(`rollout-other-${i}.jsonl`, row(meta()) + filler, now - 10);
+  const options = { codexHome: f.root, now, maxBytes: 0, maxQuotaBytes: 512 * 1024 };
+  const result = collectInsights({ ...options, quotaAfterMs: now - 2000 });
+  assert.equal(result.windows[0]?.usedPercent, 25);
+  assert.equal(result.quotaScan.contextLimited, 0);
+  assert.equal(result.quotaScan.limited, false);
+  assert.ok(result.quotaScan.scannedBytes <= options.maxQuotaBytes);
+  assert.deepEqual(collectInsights({ ...options, quotaAfterMs: now - 500 }).windows, []);
+});

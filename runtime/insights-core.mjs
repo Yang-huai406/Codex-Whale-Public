@@ -2,6 +2,8 @@ import fs from 'node:fs';
 
 const KiB = 1024;
 const MAX_LINE = 1024 * KiB;
+const MAX_CONTEXT = 256 * KiB;
+const SHORT_HEADER = Symbol('short-header');
 
 export function sessionObservationContext(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { valid: false, skip: 0, created: 0, forked: false };
@@ -58,6 +60,8 @@ function readContext(file, budget, maxBytes) {
       if (end === bytes.length) break;
     }
   }
+  // 只有首行被预算截断时才重试。已判定无效或继承历史未读完时仍保守跳过。
+  if (skip === null && bytes.length === limit && limit < file.size && limit < MAX_CONTEXT) return SHORT_HEADER;
   return null;
 }
 
@@ -89,19 +93,44 @@ export function scanQuotaFiles(files, { createParser, mergeWindows, maxBytes = 4
   const budget = { used: 0, limit: Math.max(0, maxBytes) }, states = [];
   // Reserve at least half the global budget for tails. Many large inherited
   // prefixes must not exhaust the scan before any candidate gets a tail read.
-  const contextBytes = Math.min(256 * KiB, Math.floor(budget.limit / Math.max(1, files.length) / 2));
+  const contextBytes = Math.min(MAX_CONTEXT, Math.floor(budget.limit / Math.max(1, files.length) / 2));
+  const retry = [];
+  const initialState = (file, context) => ({
+    file, context, tail: Buffer.alloc(0), start: file.size, target: 8 * KiB, done: false, resolved: false,
+  });
   let windows = [], contextLimited = 0, readErrors = 0;
   for (const file of files) {
     if (file.size === 0) { states.push({ done: true, resolved: true }); continue; }
     if (budget.used >= budget.limit) break;
     try {
       const context = readContext(file, budget, contextBytes);
-      if (!context) { contextLimited++; states.push({ done: true, resolved: false }); continue; }
-      states.push({ file, context, tail: Buffer.alloc(0), start: file.size, target: 8 * KiB, done: false, resolved: false });
+      if (!context || context === SHORT_HEADER) {
+        if (context === SHORT_HEADER) retry.push({ file, index: states.length });
+        contextLimited++;
+        states.push({ done: true, resolved: false });
+        continue;
+      }
+      states.push(initialState(file, context));
     } catch { readErrors++; states.push({ done: true, resolved: false }); }
   }
   let progress = true;
-  while (progress && budget.used < budget.limit) {
+  while ((progress || retry.length) && budget.used < budget.limit) {
+    if (!progress) {
+      // 常规尾读结束后才使用剩余预算，避免挤占其他文件的读取机会。
+      // 按原顺序优先重试最新文件，至少留一半余量给这些文件的尾部。
+      const limit = budget.used + Math.floor((budget.limit - budget.used) / 2);
+      for (const { file, index } of retry) {
+        const available = Math.min(MAX_CONTEXT, limit - budget.used);
+        if (available <= contextBytes) break;
+        try {
+          const context = readContext(file, budget, available);
+          if (!context || context === SHORT_HEADER) continue;
+          states[index] = initialState(file, context);
+          contextLimited--;
+        } catch { readErrors++; contextLimited--; }
+      }
+      retry.length = 0;
+    }
     progress = false;
     for (const state of states) {
       if (state.done || budget.used >= budget.limit) continue;
